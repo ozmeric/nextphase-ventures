@@ -2481,6 +2481,158 @@ const LeadCalculator=({lead,updateLeadStatus,updateLeadNotes,setDelConfirm,setMg
 };
 
 
+// ══ ST-LOGIC START — statements: reading CSV / PDF statement text and matching lines to expenses (plain functions, no React; checked on their own in tests/st_logic_test.js) ══
+// Amounts inside the app are SPENT-positive: a charge or money leaving the bank is +, a refund / payment received / deposit is −.
+const ST=(function(){
+  const r2=v=>Math.round((+v||0)*100)/100;
+  const pad=n=>String(n).padStart(2,"0");
+  const validYmd=(y,m,d)=>{ const t=new Date(Date.UTC(y,m-1,d)); return t.getUTCFullYear()===y&&t.getUTCMonth()===m-1&&t.getUTCDate()===d; };
+  // "10/27/2026", "10/27/26", "2026-10-27" → "2026-10-27" ("" when it isn't a date). yearHint is used when the text has no year.
+  const toYmd=(s,yearHint)=>{
+    s=String(s==null?"":s).trim(); let m;
+    if((m=/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/.exec(s))){ const y=+m[1],mo=+m[2],d=+m[3]; return validYmd(y,mo,d)?y+"-"+pad(mo)+"-"+pad(d):""; }
+    if((m=/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(s))){ let y=+m[3]; if(y<100) y+=2000; const mo=+m[1],d=+m[2]; return validYmd(y,mo,d)?y+"-"+pad(mo)+"-"+pad(d):""; }
+    if(yearHint&&(m=/^(\d{1,2})\/(\d{1,2})$/.exec(s))){ const mo=+m[1],d=+m[2]; return validYmd(yearHint,mo,d)?yearHint+"-"+pad(mo)+"-"+pad(d):""; }
+    return "";
+  };
+  const money=s=>{ s=String(s==null?"":s).trim(); if(!s) return null; const neg=/^\(.*\)$/.test(s)||/^-/.test(s)||/-$/.test(s)||/CR$/i.test(s); const n=parseFloat(s.replace(/[^0-9.]/g,"")); return isNaN(n)?null:r2(neg?-n:n); };
+  const dayNum=ymd=>{ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd||"")); return m?Math.round(Date.UTC(+m[1],+m[2]-1,+m[3])/864e5):null; };
+
+  // ── CSV ──
+  const csvRows=text=>{
+    text=String(text||"").replace(/^﻿/,""); const rows=[]; let row=[],cur="",q=false;
+    for(let i=0;i<text.length;i++){ const c=text[i];
+      if(q){ if(c==='"'){ if(text[i+1]==='"'){cur+='"';i++;} else q=false; } else cur+=c; }
+      else if(c==='"') q=true;
+      else if(c===","){ row.push(cur); cur=""; }
+      else if(c==="\n"||c==="\r"){ if(c==="\r"&&text[i+1]==="\n") i++; row.push(cur); cur=""; if(row.some(x=>String(x).trim()!=="")) rows.push(row); row=[]; }
+      else cur+=c; }
+    row.push(cur); if(row.some(x=>String(x).trim()!=="")) rows.push(row);
+    return rows;
+  };
+  // Finds the title row and the columns, then reads every line. raw = the amount as written in the file (sign not decided yet).
+  const readCsv=text=>{
+    const rows=csvRows(text); let hi=-1;
+    for(let i=0;i<Math.min(rows.length,12);i++){ const t=rows[i].map(x=>String(x).trim().toLowerCase()); if(t.some(x=>/date/.test(x))&&t.some(x=>/amount|debit|credit/.test(x))){ hi=i; break; } }
+    if(hi<0) return {error:"I couldn't find the column titles (Date, Description, Amount). Is this the transactions CSV from your bank or card?"};
+    const H=rows[hi].map(x=>String(x).trim().toLowerCase()), find=(...rx)=>{ for(const r of rx){ const i=H.findIndex(x=>r.test(x)); if(i>=0) return i; } return -1; };
+    const dateC=find(/^trans(action)?\.? ?date$/,/^date$/,/^(?!.*post).*date/), postC=find(/post/), descC=find(/^description$/,/desc|memo|payee|merchant|details|name/), amtC=find(/^amount$/), debC=find(/^debit/), creC=find(/^credit/), refC=find(/^ref/);
+    if(dateC<0||descC<0||(amtC<0&&debC<0&&creC<0)) return {error:"This file doesn't have a Date, a Description and an Amount (or Debit / Credit) column."};
+    const lines=[]; let skipped=0;
+    rows.slice(hi+1).forEach(r=>{
+      const date=toYmd(r[dateC]); if(!date){ skipped++; return; }
+      let raw=null;
+      if(amtC>=0) raw=money(r[amtC]); else { const d=money(r[debC]), c=money(r[creC]); raw=(d===null&&c===null)?null:r2((d||0)-(c||0)); }
+      if(raw===null){ skipped++; return; }
+      lines.push({date,postDate:postC>=0?toYmd(r[postC]):"",description:String(r[descC]||"").replace(/\s+/g," ").trim(),raw,ref:refC>=0?String(r[refC]||"").trim():"",sub:""});
+    });
+    return {lines,skipped,mode:amtC>=0?"amount":"debitcredit"};
+  };
+  // Which sign means "spent"? Most statements are mostly spending, so the more common sign is spending.
+  const guessSign=(lines,mode)=>{ if(mode==="debitcredit") return "pos"; let n=0,p=0; lines.forEach(l=>{ if(l.raw<0) n++; else if(l.raw>0) p++; }); return n>p?"neg":"pos"; };
+  const applySign=(lines,sign)=>lines.map(l=>({date:l.date,postDate:l.postDate||"",description:l.description,amount:r2(sign==="neg"?-l.raw:l.raw),ref:l.ref||"",sub:l.sub||""}));
+  const totalsOf=lines=>({spent:r2(lines.filter(l=>l.amount>0).reduce((s,l)=>s+l.amount,0)),credits:r2(-lines.filter(l=>l.amount<0).reduce((s,l)=>s+l.amount,0)),n:lines.length});
+
+  // ── PDF statement text (one string per visual line, as the browser reads it) ──
+  const readStatementText=textLines=>{
+    const T=textLines.map(x=>String(x).replace(/\s+/g," ").trim()).filter(Boolean);
+    let period=null;
+    for(const s of T){ const m=/Statement Period:?\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s*-\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(s); if(m){ period={sm:+m[1],sy:+m[3],em:+m[4],ey:+m[6]}; break; } }
+    const yearOf=mo=>!period?new Date().getFullYear():(period.sy===period.ey?period.sy:(mo>=period.sm?period.sy:period.ey));
+    const lines=[]; let sub="", bankStyle=!!period;
+    T.forEach(s=>{
+      let m=/^(\d{4})\s+([A-Z][A-Z0-9 &'\/-]{3,})$/.exec(s); if(m){ sub=m[1]+" "+m[2].trim(); return; }
+      m=/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s+(.*)$/.exec(s); if(!m) return;
+      const mo=+m[1],d=+m[2]; let y=m[3]?(+m[3]<100?2000+ +m[3]:+m[3]):yearOf(mo);
+      if(!validYmd(y,mo,d)) return;
+      const rest=m[4], toks=rest.match(/-?\$?\s?\d[\d,]*\.\d{2}(?!\d)-?(?:CR)?/g);
+      if(!toks) return;
+      let desc=rest; toks.forEach(t=>{ desc=desc.replace(t,""); }); desc=desc.replace(/\s+/g," ").trim();
+      if(!desc||/^(Beginning|Ending) Balance|^Annual Percentage|^For the Period|^Year to Date|^Previous Balance|^Total /i.test(desc)) return;
+      const raw=money(toks[0].replace(/\s/g,"")); if(raw===null) return;
+      const ref=(/REF\s*#\s*(\d+)/i.exec(desc)||[])[1]||"";
+      lines.push({date:y+"-"+pad(mo)+"-"+pad(d),postDate:"",description:desc,raw,ref,sub});
+    });
+    if(!lines.length) return {error:"I couldn't find any transaction lines in this PDF. If it's a scan or an unusual layout, download the CSV from your bank instead."};
+    return {lines,skipped:0,mode:"amount",kind:bankStyle?"statement":"generic",period};
+  };
+
+  // ── matching ──
+  const STOP=new Set(["store","com","amzn","mktpl","internet","fulflm","the","inc","llc","www","pos","debit","card","purchase","payment","online","bill","web","des","corp","co"]);
+  const toks=s=>String(s||"").toLowerCase().replace(/[^a-z ]+/g," ").split(/\s+/).filter(t=>t.length>=3&&!STOP.has(t));
+  const sim=(desc,x)=>{ const a=toks(desc); if(!a.length) return 0; const b=toks((x.vendor||"")+" "+(x.description||"")); let n=0;
+    b.forEach(t=>{ if(a.indexOf(t)>=0) n++; else if(t.length>=4&&a.some(w=>w.length>=4&&(w.indexOf(t)===0||t.indexOf(w)===0))) n++; }); return n; };
+  const LO=4, HI=21;   // a card posts after the purchase: accept the line from 4 days before to 21 days after the expense date
+  // lines: [{id,accountId,date,amount,description,kind,links}], exps: [{pid,id,date,amount,vendor,description,name}], proofs: {expenseId:{status}}
+  const remainingMap=(exps,lines)=>{ const used={}; lines.forEach(l=>(l.links||[]).forEach(k=>{ used[k.e]=r2((used[k.e]||0)+k.a); }));
+    const out={}; exps.forEach(x=>{ out[x.id]=r2(x.amount-(used[x.id]||0)); }); return out; };
+  const match=(lines,exps,proofs)=>{
+    proofs=proofs||{}; const rem=remainingMap(exps,lines);
+    const L=lines.filter(l=>!l.kind&&!(l.links&&l.links.length)).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
+    const E=exps.filter(x=>Math.abs(rem[x.id])>0.004&&!proofs[x.id]&&dayNum(x.date)!==null);
+    const nearL={},nearE={},pairs=[];
+    L.forEach(l=>{ const ld=dayNum(l.date); E.forEach(x=>{
+      if(Math.abs(l.amount-rem[x.id])>0.004) return;
+      const diff=ld-dayNum(x.date); if(diff<-LO||diff>HI) return;
+      const s=sim(l.description,x); pairs.push({l,x,diff,s,key:Math.abs(diff)-4*Math.min(s,2)});
+      nearL[l.id]=(nearL[l.id]||0)+1; nearE[x.id]=(nearE[x.id]||0)+1; }); });
+    pairs.sort((a,b)=>a.key-b.key||(a.l.id<b.l.id?-1:1)||(a.x.id<b.x.id?-1:1));
+    const usedL={},usedE={},out=[];
+    pairs.forEach(p=>{ if(usedL[p.l.id]||usedE[p.x.id]) return; usedL[p.l.id]=usedE[p.x.id]=1;
+      const unique=nearL[p.l.id]===1&&nearE[p.x.id]===1;
+      out.push({lineId:p.l.id,links:[{p:p.x.pid,e:p.x.id,a:r2(rem[p.x.id])}],conf:unique&&Math.abs(p.diff)<=14?"high":"maybe",why:unique?"same amount, "+Math.abs(p.diff)+" day"+(Math.abs(p.diff)===1?"":"s")+" apart":"same amount as more than one expense",diff:p.diff}); });
+    // one line = two or three expenses that add up to it exactly
+    const subsets=(pool,target,maxN)=>{ const res=[]; const rec=(start,chosen,sum)=>{ if(res.length>1) return; if(chosen.length>=2&&Math.abs(sum-target)<0.005){ res.push(chosen.slice()); return; } if(chosen.length>=maxN) return;
+      for(let i=start;i<pool.length;i++){ chosen.push(pool[i]); rec(i+1,chosen,r2(sum+pool[i].v)); chosen.pop(); } }; rec(0,[],0); return res; };
+    L.filter(l=>!usedL[l.id]&&Math.abs(l.amount)>0.004).forEach(l=>{ const ld=dayNum(l.date);
+      const pool=E.filter(x=>!usedE[x.id]&&Math.sign(rem[x.id])===Math.sign(l.amount)&&Math.abs(rem[x.id])<Math.abs(l.amount)&&ld-dayNum(x.date)>=-LO&&ld-dayNum(x.date)<=HI).map(x=>({x,v:rem[x.id]})).slice(0,28);
+      if(pool.length<2) return; const hit=subsets(pool,l.amount,3); if(hit.length!==1) return;
+      hit[0].forEach(q=>{ usedE[q.x.id]=1; }); usedL[l.id]=1;
+      out.push({lineId:l.id,links:hit[0].map(q=>({p:q.x.pid,e:q.x.id,a:q.v})),conf:"maybe",why:"adds up from "+hit[0].length+" expenses",diff:0}); });
+    // one expense charged in two or three pieces (e.g. an order shipped in parts)
+    E.filter(x=>!usedE[x.id]).forEach(x=>{ const xd=dayNum(x.date), target=rem[x.id];
+      const pool=L.filter(l=>!usedL[l.id]&&Math.sign(l.amount)===Math.sign(target)&&Math.abs(l.amount)<Math.abs(target)&&dayNum(l.date)-xd>=-LO&&dayNum(l.date)-xd<=HI).map(l=>({l,v:l.amount})).slice(0,28);
+      if(pool.length<2) return; const hit=subsets(pool,target,3); if(hit.length!==1) return;
+      usedE[x.id]=1; hit[0].forEach(q=>{ usedL[q.l.id]=1; out.push({lineId:q.l.id,links:[{p:x.pid,e:x.id,a:q.v}],conf:"maybe",why:"one of "+hit[0].length+" charges that add up to this expense",diff:0}); }); });
+    return out;
+  };
+  // ranked ideas for a line that has no automatic match (shown in the "pick the expense" window)
+  const candidates=(line,exps,rem,limit)=>{
+    const ld=dayNum(line.date); const tol=Math.max(1,Math.abs(line.amount)*0.03);
+    return exps.filter(x=>Math.abs(rem[x.id])>0.004&&Math.sign(rem[x.id])===Math.sign(line.amount||1)).map(x=>{ const diff=ld-dayNum(x.date), da=Math.abs(Math.abs(rem[x.id])-Math.abs(line.amount)), s=sim(line.description,x);
+      return {x,diff,da,s,score:da*2+Math.abs(diff)*0.5-s*4}; }).filter(c=>c.da<=tol*8&&Math.abs(c.diff)<=60||c.s>0&&Math.abs(c.diff)<=30).sort((a,b)=>a.score-b.score).slice(0,limit||8);
+  };
+
+  // transfers, card payments, loans, interest: obvious "not a project cost" lines (shown as suggestions; nothing is changed until you confirm)
+  const PAY_RX=/(online|autopay|automatic|mobile|web)?\s*payment.*(thank you|received)|^payment - thank|autopay|^ach payment/i;
+  const autoKinds=(lines,accounts)=>{
+    const acc={}; accounts.forEach(a=>{ acc[a.id]=a; }); const out=[], taken={};
+    const open=lines.filter(l=>!l.kind&&!(l.links&&l.links.length));
+    open.forEach(l=>{ const d=l.description;
+      if(/online banking transfer (to|from) share \d+/i.test(d)){ out.push({lineId:l.id,kind:"transfer",note:"between your own accounts"}); taken[l.id]=1; }
+      else if(l.amount<0&&PAY_RX.test(d)&&acc[l.accountId]&&acc[l.accountId].kind==="card"){ out.push({lineId:l.id,kind:"transfer",note:"card payment",cardPay:1}); taken[l.id]=1; }
+      else if(/kiavi/i.test(d)){ out.push({lineId:l.id,kind:"loan",note:"Kiavi"}); taken[l.id]=1; }
+      else if(l.amount<0&&/dividend|interest (paid|earned)|apy earned/i.test(d)){ out.push({lineId:l.id,kind:"income",note:"interest"}); taken[l.id]=1; } });
+    // a bank line that sent money out on the day a card payment arrived = that card's payment
+    const pays=out.filter(o=>o.cardPay).map(o=>open.find(l=>l.id===o.lineId)), usedP={};
+    open.filter(l=>!taken[l.id]&&l.amount>0&&acc[l.accountId]&&acc[l.accountId].kind==="bank"&&/transfer|bill payment|ach|payment|withdrawal/i.test(l.description)).forEach(l=>{
+      const hit=pays.filter(p=>!usedP[p.id]&&Math.abs(p.amount+l.amount)<0.005&&Math.abs(dayNum(p.date)-dayNum(l.date))<=7).sort((a,b)=>Math.abs(dayNum(a.date)-dayNum(l.date))-Math.abs(dayNum(b.date)-dayNum(l.date)))[0];
+      if(hit){ usedP[hit.id]=1; out.push({lineId:l.id,kind:"transfer",note:"payment to "+(acc[hit.accountId]?acc[hit.accountId].name:"a card")}); } });
+    return out.map(o=>({lineId:o.lineId,kind:o.kind,note:o.note}));
+  };
+
+  // how well is each expense backed by statements?  status: proved | partial | another (marked paid another way) | none
+  const coverage=(exps,lines,proofs)=>{
+    proofs=proofs||{}; const by={}; lines.forEach(l=>(l.links||[]).forEach(k=>{ (by[k.e]=by[k.e]||[]).push({line:l,a:k.a}); }));
+    const out={}; exps.forEach(x=>{ const ls=by[x.id]||[], applied=r2(ls.reduce((s,q)=>s+q.a,0)), pf=proofs[x.id];
+      const full=Math.abs(applied-x.amount)<0.015&&ls.length>0;
+      out[x.id]={status:full?"proved":ls.length?"partial":pf?"another":"none",applied,lines:ls,proof:pf||null}; });
+    return out;
+  };
+  return {toYmd,money,csvRows,readCsv,guessSign,applySign,totalsOf,readStatementText,match,candidates,autoKinds,coverage,remainingMap,sim,dayNum,r2};
+})();
+// ══ ST-LOGIC END ══
+
 function App() {
   const [authed,setAuthed]         = useState(()=>{try{return sessionStorage.getItem("npv-auth")==="ok"}catch{return false}});
   const [projects,setProjects]     = useState([]);
@@ -2539,6 +2691,7 @@ function App() {
   const [payItems,setPayItems] = useState([]); const [payLog,setPayLog] = useState([]); const [payEdit,setPayEdit] = useState(null); const [payMark,setPayMark] = useState(null); const [payOpen,setPayOpen] = useState({}); const [payBusy,setPayBusy] = useState(false); const [payShowHist,setPayShowHist] = useState(false); const [payShowIdle,setPayShowIdle] = useState(false);   // Management → Payment reminders
   const [rcItems,setRcItems] = useState([]); const [rcLoaded,setRcLoaded] = useState(false); const [rcErr,setRcErr] = useState(""); const [rcBusy,setRcBusy] = useState(false); const [rcEdit,setRcEdit] = useState(null); const [rcEdits,setRcEdits] = useState({}); const [rcShowDone,setRcShowDone] = useState(false);   // Management → Receipts to review
   const [ck,setCk] = useState({template:[],lists:[],items:[]}); const [ckLoaded,setCkLoaded] = useState(false); const [ckErr,setCkErr] = useState(""); const [ckBusy,setCkBusy] = useState(false); const [ckOpen,setCkOpen] = useState({}); const [ckEditMode,setCkEditMode] = useState({}); const [ckIns,setCkIns] = useState(null); const [ckItemEdit,setCkItemEdit] = useState(null); const [ckAdd,setCkAdd] = useState({}); const [ckNew,setCkNew] = useState(null); const [ckTplOpen,setCkTplOpen] = useState(false); const [ckPick,setCkPick] = useState({}); const [ckRename,setCkRename] = useState(null);   // Management → Project checklists
+  const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stPick,setStPick] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null);
   const [dsItems,setDsItems] = useState([]); const [dsLoadedFor,setDsLoadedFor] = useState(null); const [dsErr,setDsErr] = useState(""); const [dsBusy,setDsBusy] = useState(false);   // 🎨 Design Decisions
   const [txYear,setTxYear] = useState(()=>{const d=new Date();return String(d.getMonth()<2?d.getFullYear()-1:d.getFullYear());}); const [txBusy,setTxBusy] = useState(""); const [txDone,setTxDone] = useState(null);   // tax package
   const [vpOpen,setVpOpen] = useState(null); const [vpAdding,setVpAdding] = useState(null); const [vpCat,setVpCat] = useState("Other"); const vpAddingRef = useRef(false);   // vendor picker
@@ -2755,6 +2908,7 @@ function App() {
       .catch(err=>setLoanErr(err.message));
     api("rcpt.list").then(d=>{ setRcItems(d.receipts||[]); setRcLoaded(true); setRcErr(""); }).catch(err=>setRcErr(err.message));   // Receipts.gs
     api("ck.list").then(d=>{ setCk({template:d.template||[],lists:d.lists||[],items:d.items||[]}); setCkLoaded(true); setCkErr(""); }).catch(err=>setCkErr(err.message));   // Checklists.gs
+    api("st.list").then(d=>{ setSt({accounts:d.accounts||[],lines:d.lines||[],proofs:d.proofs||[]}); setStLoaded(true); setStErr(""); }).catch(err=>setStErr(err.message));   // Statements.gs
   },[authed]);
 
   // Save milestones to Sheet when they change (debounced, only after initial load)
@@ -3265,7 +3419,7 @@ function App() {
   };
 
   // Everything the workbook says, as plain data (no Excel in here, so it can be checked on its own)
-  const txCompute=({year,projects,exps,loans,draws,deals,coLoans,coTxns,coState,calcProfit,loanClosing,now})=>{
+  const txCompute=({year,projects,exps,loans,draws,deals,coLoans,coTxns,coState,calcProfit,loanClosing,stm,now})=>{
     const Y=String(year), yEnd=Y+"-12-31", prevEnd=(+Y-1)+"-12-31", inY=d=>txYmd(d).slice(0,4)===Y;
     const endMs=new Date(+Y,11,31,23,59,59).getTime(), nowMs=now||Date.now();
     const flags=[], flag=(pri,where,what,detail)=>flags.push({pri,where,what,detail:detail||""});
@@ -3284,7 +3438,7 @@ function App() {
         if(d<Y+"-01-01"){ before[x.id]=(before[x.id]||0)+amt; return; }
         if(d>yEnd) return;
         const ign=!x.general&&cl&&cl.fromLoan&&(e.category==="Closing Costs"||e.category==="Down Payment");
-        const row={date:d,project:x.name,pid:x.id,category:String(e.category||""),vendor,desc,amount:amt,kind:txKind(e,x.general),
+        const row={id:String(e.id),date:d,project:x.name,pid:x.id,category:String(e.category||""),vendor,desc,amount:amt,kind:txKind(e,x.general),
           counted:ign?"No (already in the Loan section's closing statement)":"Yes",notes:String(e.notes||"")};
         ledger.push(row);
         if(ign) ignored.push(row);
@@ -3301,6 +3455,62 @@ function App() {
     });
     ledger.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.project.localeCompare(b.project)||a.desc.localeCompare(b.desc));
     const ledgerTotal=txR2(ledger.reduce((s,r)=>s+r.amount,0));
+
+    // ── statement proof: which expenses are backed by a bank / card statement line ──
+    const SM=stm||{accounts:[],lines:[],proofs:[]}, stmOn=SM.accounts.length>0&&SM.lines.length>0;
+    const accName=id=>(SM.accounts.find(a=>a.id===id)||{}).name||"(removed account)";
+    const KIND_NAME={transfer:"Transfer / card payment",loan:"Loan",income:"Income / deposit",nonproject:"Not a project cost",ignore:"Ignored"};
+    // ── loan draws (draw by draw) and loan payments (interest, fees) ──
+    const drawRows=[];
+    draws.forEach(d=>{ const pid=String(d.projectId), x=byId[pid]; if(!x) return; const fd=txYmd(d.fundedDate), rd=txYmd(d.requestedDate), when=fd||rd;
+      if(!when||when.slice(0,4)!==Y) return;
+      if(d.status==="Funded"&&!fd) flag("Medium",x.name,"Draw #"+(d.drawNumber||"")+" is Funded but has no funded date","Add the date the money arrived, so it's counted in the right year.");
+      const L=loanOf(pid)||{};
+      drawRows.push({project:x.name,lender:String(L.lender||""),num:d.drawNumber,requested:rd,funded:fd,status:String(d.status||""),requestedAmt:txN(d.amountRequested),fundedAmt:d.status==="Funded"?(txN(d.amountFunded)||txN(d.amountRequested)):0,fee:txN(d.fee),notes:String(d.notes||"")}); });
+    drawRows.sort((a,b)=>(a.funded||a.requested)<(b.funded||b.requested)?-1:1);
+    // a funded draw should show up as a deposit (negative "spent" amount) in a bank statement a few days later — information only, nothing is linked
+    drawRows.forEach(r=>{ r.deposit=""; if(!stmOn||r.status!=="Funded"||!r.funded) return;
+      const fd=ST.dayNum(r.funded), tries=[r.fundedAmt,txR2(r.fundedAmt-r.fee)].filter((v,i,a)=>v>0&&a.indexOf(v)===i);
+      const hit=SM.lines.find(l=>l.amount<0&&tries.some(t=>Math.abs(-l.amount-t)<0.015)&&ST.dayNum(l.date)!==null&&ST.dayNum(l.date)>=fd-3&&ST.dayNum(l.date)<=fd+10);
+      if(hit) { r.hitLine=hit; r.deposit="Deposit on statement: "+accName(hit.accountId)+" "+hit.date+" "+txUsd(-hit.amount); }
+      else { const covered=SM.lines.some(l=>l.date.slice(0,7)===r.funded.slice(0,7)&&SM.accounts.some(a=>a.id===l.accountId&&/bank|checking|savings|credit union|fcu/i.test(a.name+" "+(l.sub||""))));
+        r.deposit=covered?"NO matching deposit found":"No bank statement uploaded for that month";
+        if(covered) flag("Medium",r.project,"Draw #"+(r.num||"")+" ("+txUsd(r.fundedAmt)+", funded "+r.funded+") has no matching deposit on the bank statement","Check the amount and date of the draw, or whether the money went to another account. Lenders often wire the draw net of a fee."); } });
+    const loanPayRows=ledger.filter(r=>r.kind==="Loan interest paid"||r.kind==="Loan fees"||r.kind==="Interest: company / partner loan");
+
+    let proof=null;
+    if(stmOn){
+      const pm={}; SM.proofs.forEach(p=>{ pm[p.expenseId]=p; });
+      const cov=ST.coverage(ledger.map(r=>({id:r.id,amount:r.amount})),SM.lines,pm);
+      const expById={}; Object.keys(exps).forEach(pid=>(exps[pid]||[]).forEach(e=>{ const x=byId[pid]; expById[String(e.id)]={project:x?x.name:"",vendor:String(e.vendor||""),desc:String(e.description||""),amount:txN(e.amount)}; }));
+      ledger.forEach(r=>{ const c=cov[r.id]; r.status=c.status;
+        r.proof=c.status==="proved"?"On statement: "+c.lines.slice(0,3).map(q=>accName(q.line.accountId)+" "+q.line.date).join("; ")
+          :c.status==="partial"?"Partly on a statement ("+txUsd(c.applied)+" of "+txUsd(r.amount)+")"
+          :c.status==="another"?"Paid another way: "+({cash:"cash",other:"another card or account",later:"statement not uploaded yet"}[c.proof.status]||c.proof.status)+(c.proof.note?" — "+c.proof.note:"")
+          :"Not on any statement yet"; });
+      const sum=xs=>txR2(xs.reduce((s,r)=>s+Math.abs(r.amount),0));
+      const by=s=>ledger.filter(r=>r.status===s), pr=by("proved"), an=by("another"), nn=ledger.filter(r=>r.status==="none"||r.status==="partial");
+      const projRows=P.filter(x=>ledger.some(r=>r.pid===x.id)).map(x=>{ const rs=ledger.filter(r=>r.pid===x.id), p1=rs.filter(r=>r.status==="proved"), a1=rs.filter(r=>r.status==="another"), n1=rs.filter(r=>r.status==="none"||r.status==="partial");
+        return {project:x.name,n:rs.length,total:sum(rs),proved:sum(p1),another:sum(a1),missing:sum(n1),pct:rs.length?Math.round(100*p1.length/rs.length):0}; });
+      const drawOf={}; drawRows.forEach(r=>{ if(r.hitLine) drawOf[r.hitLine.id]=r; });
+      const yl=SM.lines.filter(l=>inY(l.date)).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
+      const lineRows=yl.map(l=>({account:accName(l.accountId),sub:l.sub||"",date:l.date,desc:l.description,amount:l.amount,
+        status:(l.links&&l.links.length)?"Matched":l.kind?KIND_NAME[l.kind]||l.kind:drawOf[l.id]?"Loan draw":"NOT MATCHED",
+        to:drawOf[l.id]&&!(l.links&&l.links.length)?"Draw #"+(drawOf[l.id].num||"")+" · "+drawOf[l.id].project+" · funded "+drawOf[l.id].funded:(l.links||[]).map(k=>{ const x=expById[k.e]; return x?x.project+" · "+(x.vendor||"(no vendor)")+(x.desc?" · "+x.desc:""):"(removed expense)"; }).join(" | "),
+        covers:(l.links||[]).length?txR2(l.links.reduce((s,k)=>s+k.a,0)):null,note:l.note||""}));
+      const am={}; yl.forEach(l=>{ const k=l.accountId+"|"+l.date.slice(0,7), o=am[k]||(am[k]={account:accName(l.accountId),month:l.date.slice(0,7),n:0,matched:0,marked:0,open:0,openAmt:0}); o.n++;
+        if(l.links&&l.links.length) o.matched++; else if(l.kind||drawOf[l.id]) o.marked++; else { o.open++; o.openAmt=txR2(o.openAmt+Math.abs(l.amount)); } });
+      const monthRows=Object.keys(am).map(k=>am[k]).sort((a,b)=>a.account<b.account?-1:a.account>b.account?1:a.month<b.month?-1:1);
+      const open=yl.filter(l=>!(l.links&&l.links.length)&&!l.kind&&!drawOf[l.id]);
+      proof={n:ledger.length,total:sum(ledger),proved:pr.length,provedAmt:sum(pr),another:an.length,anotherAmt:sum(an),missing:nn.length,missingAmt:sum(nn),projRows,lineRows,monthRows,missingRows:nn,openLines:open.length,openAmt:txR2(open.reduce((s,l)=>s+Math.abs(l.amount),0))};
+      if(open.length) flag("Medium","Statements",open.length+" statement line"+(open.length===1?"":"s")+" in "+Y+" ("+txUsd(proof.openAmt)+") aren't matched to an expense yet","Open Management → Statements → To match. Each line is either an expense you forgot, a transfer, or something to mark as not a project cost.");
+      if(nn.length) flag("Medium","Statements",nn.length+" expense"+(nn.length===1?"":"s")+" in "+Y+" ("+txUsd(proof.missingAmt)+") are not backed by a statement line","They may be cash, another account, or a statement that isn't uploaded yet. See the \"Statement proof\" tab; mark each one \"paid another way\" in Management → Statements → Expenses without proof if that's the case.");
+      SM.accounts.forEach(a=>{ const ms=SM.lines.filter(l=>l.accountId===a.id).map(l=>l.date.slice(0,7)).sort(); if(!ms.length) return;
+        const have={}; ms.forEach(m=>{have[m]=1;}); let y=+ms[0].slice(0,4), mo=+ms[0].slice(5,7); const miss=[];
+        for(let g=0;g<60;g++){ const k=y+"-"+String(mo).padStart(2,"0"); if(k>ms[ms.length-1]) break; if(!have[k]&&k.slice(0,4)===Y) miss.push(k); mo++; if(mo>12){mo=1;y++;} }
+        if(miss.length) flag("Low",a.name,"No statement lines for "+miss.join(", ")+" (between the first and last upload)","Upload those months so every expense in them can be proved.");
+      });
+    } else flag("Low","Statements","No bank or card statements have been uploaded","Upload them in Management → Statements so each expense can be matched to a statement line. The workbook then shows what is proved and what isn't.");
 
     // ── by category × project ──
     const catOrder=TX_ACQ.concat(REHAB_CATEGORIES), cats=[], seenC={};
@@ -3417,7 +3627,7 @@ function App() {
     const totals={ledger:ledgerTotal,interest:txR2(ledger.filter(r=>r.kind==="Loan interest paid"||r.kind==="Interest: company / partner loan").reduce((s,r)=>s+r.amount,0)),
       sales:txR2(sales.reduce((s,r)=>s+r.price,0)),gain:txR2(sales.reduce((s,r)=>s+r.gain,0)),inventory:txR2(inventory.reduce((s,r)=>s+r.total,0)),flags:flags.length};
     const order={High:0,Medium:1,Low:2}; flags.sort((a,b)=>order[a.pri]-order[b.pri]);
-    return {year:Y,generated:new Date(nowMs),ledger,cats,matCols,matrix,vendors,sales,inventory,loanRows,coRows,closings,summary,flags,totals};
+    return {year:Y,generated:new Date(nowMs),ledger,cats,matCols,matrix,vendors,sales,inventory,loanRows,coRows,closings,summary,flags,totals,stmOn,proof,drawRows,loanPayRows};
   };
 
   // The workbook
@@ -3458,7 +3668,7 @@ function App() {
     const kt=S.addRow(["Key figures"]); kt.font={bold:true,color:{argb:"FFFFFFFF"}}; for(let i=1;i<=2;i++) kt.getCell(i).fill=fillH;
     [["Expenses paid in "+m.year+" (all projects + general)",m.totals.ledger,"money"],["…of which loan & company-loan interest paid",m.totals.interest,"money"],
      ["Sales closed in "+m.year+" (sold price)",m.totals.sales,"money"],["Gain on those sales (after all project costs)",m.totals.gain,"money"],
-     ["Costs in projects still held at Dec 31",m.totals.inventory,"money"],["Items to review",m.totals.flags,"int"]].forEach(([l,v,t])=>{ const r=S.addRow([l,v]); r.getCell(2).numFmt=fmtOf(t); });
+     ["Costs in projects still held at Dec 31",m.totals.inventory,"money"]].concat(m.proof?[["Expenses backed by a bank / card statement line",m.proof.provedAmt,"money"],["Expenses marked paid another way (cash, other account)",m.proof.anotherAmt,"money"],["Expenses NOT backed by any statement yet",m.proof.missingAmt,"money"]]:[],[["Items to review",m.totals.flags,"int"]]).forEach(([l,v,t])=>{ const r=S.addRow([l,v]); r.getCell(2).numFmt=fmtOf(t); });
     S.addRow([]);
     const hr=S.addRow(["Project","Status","Purchased","Purchase price","Sold","Sold price","Paid in "+m.year,"Paid before "+m.year,"Gain on sale"]); styleHead(S,hr.number,9);
     m.summary.forEach(r=>{ const row=S.addRow([r.project,r.status,txDate(r.purchased),r.pp,txDate(r.sold),r.price,r.paidIn,r.paidBefore,r.gain]);
@@ -3473,7 +3683,7 @@ function App() {
 
     // ── Expense ledger ──
     table("Expense ledger",[{h:"Date",k:"date",t:"date",w:13},{h:"Project",k:"project",w:26},{h:"Category",k:"category",w:16},{h:"Vendor",k:"vendor",w:24},{h:"Description",k:"desc",w:36,wrap:true},
-      {h:"Amount",k:"amount",t:"money",w:14,sum:true},{h:"Kind",k:"kind",w:28},{h:"Counted in project cost?",k:"counted",w:30,wrap:true},{h:"Notes",k:"notes",w:30,wrap:true}],m.ledger,{labelCol:5,totalLabel:"Total (visible rows)"});
+      {h:"Amount",k:"amount",t:"money",w:14,sum:true},{h:"Kind",k:"kind",w:28},{h:"Counted in project cost?",k:"counted",w:30,wrap:true},{h:"Notes",k:"notes",w:30,wrap:true}].concat(m.stmOn?[{h:"Statement proof",k:"proof",w:46,wrap:true}]:[]),m.ledger,{labelCol:5,totalLabel:"Total (visible rows)"});
 
     // ── By category ──
     const M=wb.addWorksheet("By category"); M.getColumn(1).width=24; m.matCols.forEach((c,i)=>{ M.getColumn(i+2).width=18; }); M.getColumn(m.matCols.length+2).width=16;
@@ -3514,6 +3724,42 @@ function App() {
       if(!m.coRows.length) LO.addRow(["None with activity in "+m.year+"."]).font={italic:true};
       m.coRows.forEach(r=>{ const row=LO.addRow([r.lender,r.type,r.project,r.rate,txDate(r.start),r.borrowed,r.intPaid,r.prin,r.balance,r.accrued]); row.getCell(4).numFmt="0.00"; row.getCell(5).numFmt=TX_DATE; for(let i=6;i<=10;i++) row.getCell(i).numFmt=TX_MONEY; }); }
 
+    // ── Loan draws & payments ──
+    const DR=table("Loan draws",[{h:"Project",k:"project",w:26},{h:"Lender",k:"lender",w:14},{h:"Draw #",k:"num",w:8},{h:"Requested",k:"requested",t:"date",w:13},{h:"Funded",k:"funded",t:"date",w:13},{h:"Status",k:"status",w:12},
+      {h:"Amount requested",k:"requestedAmt",t:"money",w:15,sum:true,wrap:true},{h:"Amount funded",k:"fundedAmt",t:"money",w:15,sum:true,wrap:true},{h:"Draw fee",k:"fee",t:"money",w:12,sum:true}]
+      .concat(m.stmOn?[{h:"Bank deposit",k:"deposit",w:44,wrap:true}]:[],[{h:"Notes",k:"notes",w:30,wrap:true}]),m.drawRows,{freezeCols:1});
+    sheetNote(DR,"Draws are borrowed money released by the lender for rehab work: they are a loan, not income. They are listed here (draw by draw, by date funded; requested date if not funded yet) so the CPA can tie each one to the lender's statement and to the bank deposit.");
+    const LP=table("Loan payments",[{h:"Date",k:"date",t:"date",w:13},{h:"Project",k:"project",w:26},{h:"Kind",k:"kind",w:28},{h:"Vendor",k:"vendor",w:22},{h:"Description",k:"desc",w:36,wrap:true},{h:"Amount",k:"amount",t:"money",w:14,sum:true}]
+      .concat(m.stmOn?[{h:"Statement proof",k:"proof",w:46,wrap:true}]:[]),m.loanPayRows,{labelCol:5,totalLabel:"Total (visible rows)"});
+    sheetNote(LP,"Interest and fees paid on loans, taken from the expenses in the app (the same rows as the Expense ledger). Compare the total with the lender's year-end statement or Form 1098.");
+
+    // ── Statement proof ──
+    if(m.proof){
+      const p=m.proof, SP=wb.addWorksheet("Statement proof"); SP.getColumn(1).width=44; for(let i=2;i<=8;i++) SP.getColumn(i).width=17;
+      SP.addRow(["Statement proof — are the expenses backed by bank and card statements? ("+m.year+")"]).font={bold:true,size:14,color:{argb:NAVY}};
+      SP.addRow(["Each expense is checked against the uploaded statement lines. \"Backed\" means a statement line with exactly that amount was matched to it."]).font={italic:true,color:{argb:"FF555555"}};
+      SP.addRow([]);
+      const h1=SP.addRow(["","Expenses","Amount"]); styleHead(SP,h1.number,3);
+      [["Backed by a statement line",p.proved,p.provedAmt],["Paid another way (cash, other account, statement not uploaded yet)",p.another,p.anotherAmt],["NOT backed yet (including partly)",p.missing,p.missingAmt],["All expenses in "+m.year,p.n,p.total]].forEach((a,i)=>{ const r=SP.addRow(a); r.getCell(3).numFmt=TX_MONEY; if(i===3) r.font={bold:true}; });
+      SP.addRow([]);
+      const h2=SP.addRow(["By project","Expenses","Total","Backed","Paid another way","Not backed","% of expenses backed"]); styleHead(SP,h2.number,7);
+      p.projRows.forEach(r=>{ const row=SP.addRow([r.project,r.n,r.total,r.proved,r.another,r.missing,r.pct]); [3,4,5,6].forEach(i=>{row.getCell(i).numFmt=TX_MONEY;}); row.getCell(7).numFmt='0"%"'; });
+      SP.addRow([]);
+      const h3=SP.addRow(["Statement lines by account and month","Lines","Matched","Marked (transfer, loan…)","Not matched","Not matched $"]); styleHead(SP,h3.number,6);
+      if(!p.monthRows.length) SP.addRow(["No statement lines in "+m.year+"."]).font={italic:true};
+      p.monthRows.forEach(r=>{ const row=SP.addRow([r.account+" · "+r.month,r.n,r.matched,r.marked,r.open,r.openAmt]); row.getCell(6).numFmt=TX_MONEY; if(r.open) row.getCell(5).font={bold:true,color:{argb:"FFB45309"}}; });
+      SP.views=[{showGridLines:false}];
+
+      const NP=table("Expenses without proof",[{h:"Date",k:"date",t:"date",w:13},{h:"Project",k:"project",w:26},{h:"Category",k:"category",w:16},{h:"Vendor",k:"vendor",w:24},{h:"Description",k:"desc",w:36,wrap:true},{h:"Amount",k:"amount",t:"money",w:14,sum:true},{h:"Why",k:"proof",w:40,wrap:true}],
+        p.missingRows,{labelCol:5});
+      sheetNote(NP,"Down payments and closing costs paid at the title company usually come from a wire that is on the settlement statement, not on a card statement; mark those \"paid another way\" in the app and attach the settlement statement for your CPA.");
+
+      const SL=table("Statement lines",[{h:"Account",k:"account",w:22},{h:"Sub-account",k:"sub",w:14},{h:"Date",k:"date",t:"date",w:13},{h:"Description",k:"desc",w:44,wrap:true},{h:"Amount (spent +, deposit −)",k:"amount",t:"money",w:16,sum:true,wrap:true},
+        {h:"Status",k:"status",w:22},{h:"Matched to (project · vendor · description)",k:"to",w:52,wrap:true},{h:"Covers",k:"covers",t:"money",w:13},{h:"Note",k:"note",w:28,wrap:true}],p.lineRows,{labelCol:4});
+      SL.eachRow((row,i)=>{ if(i>1&&row.getCell(6).value==="NOT MATCHED"){ row.getCell(6).font={bold:true,color:{argb:"FFB91C1C"}}; } });
+      sheetNote(SL,"Every line of the uploaded statements dated in "+m.year+". Amounts are shown as spent (+) or money in (−). \"Transfer\" lines are money moving between your own accounts or paying a card; the card's own statement shows what was bought.");
+    }
+
     // ── Closing statements ──
     table("Closing statements",[{h:"Project",k:"project",w:28},{h:"Closing",k:"closing",t:"date",w:13},{h:"Purchase price",k:"pp",t:"money",w:15,sum:true},{h:"Down payment (incl. EMD)",k:"dp",t:"money",w:15,sum:true,wrap:true},{h:"EMD",k:"emd",t:"money",w:12,sum:true},
       {h:"Origination fee",k:"orig",t:"money",w:13,sum:true},{h:"Service fee",k:"service",t:"money",w:12,sum:true},{h:"Pro-rated interest",k:"prorated",t:"money",w:13,sum:true},{h:"Title & settlement",k:"title",t:"money",w:14,sum:true},{h:"Recording & transfer taxes",k:"recording",t:"money",w:15,sum:true,wrap:true},
@@ -3533,11 +3779,12 @@ function App() {
     try{
       const X=await txLoadLib(), list=projects.filter(p=>p&&p.id!=null), exps={}; let done=0;
       for(let i=0;i<list.length;i+=4) await Promise.all(list.slice(i,i+4).map(async p=>{ const r=await api("getExpenses",{projectId:p.id},2); exps[String(p.id)]=r.expenses||[]; done++; setTxBusy("Reading expenses… "+done+"/"+list.length); }));
+      let stm=st; try{ const d=await api("st.list",{},0); if(d&&d.accounts) stm={accounts:d.accounts||[],lines:d.lines||[],proofs:d.proofs||[]}; }catch(_){ /* Statements.gs not installed: export without statement proof */ }
       setTxBusy("Building the workbook…");
-      const m=txCompute({year:txYear,projects,exps,loans,draws,deals,coLoans,coTxns,coState,calcProfit,loanClosing,now:Date.now()});
+      const m=txCompute({year:txYear,projects,exps,loans,draws,deals,coLoans,coTxns,coState,calcProfit,loanClosing,stm,now:Date.now()});
       const buf=await txWrite(X,m), name=TX_CO.replace(/[^A-Za-z0-9]+/g,"-")+"-Tax-Package-"+txYear+".xlsx";
       txDownload(buf,name);
-      setTxDone({name,year:txYear,expenses:m.ledger.length,total:m.totals.ledger,sales:m.sales.length,flags:m.totals.flags});
+      setTxDone({name,year:txYear,expenses:m.ledger.length,total:m.totals.ledger,sales:m.sales.length,flags:m.totals.flags,proof:m.proof?{proved:m.proof.proved,another:m.proof.another,missing:m.proof.missing,openLines:m.proof.openLines}:null,draws:m.drawRows.length});
     }catch(err){ showToast("Couldn't build the tax package: "+(err&&err.message||err),"error"); }
     finally{ setTxBusy(""); }
   };
@@ -3547,15 +3794,304 @@ function App() {
       e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12,flexWrap:"wrap"}},
         e("div",{style:{flex:"1 1 280px"}},
           e("div",{style:{fontWeight:700,color:"var(--t-ink)"}},"🧾 Tax package for your CPA"),
-          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"One Excel file for the year: every expense by the date paid, totals by category and project, vendors, sales and gain, loans and interest, closing statements, and a list of things to double-check before you send it.")),
+          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"One Excel file for the year: every expense by the date paid (with the bank or card statement line that proves it), totals by category and project, vendors, sales and gain, loan draws, payments and interest, closing statements, the statement lines themselves, and a list of things to double-check before you send it.")),
         e("div",{style:{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},
           e("select",{style:{...S.input,width:"auto",padding:"8px 10px"},"aria-label":"Tax year",value:txYear,disabled:!!txBusy,onChange:ev=>{setTxYear(ev.target.value);setTxDone(null);}},...years.map(y=>e("option",{key:y,value:y},"Tax year "+y))),
           e("button",{style:{...S.btn(),fontSize:13},disabled:!!txBusy||!loansLoaded,onClick:txRun},txBusy||"⬇ Download Excel"))),
       txDone&&e("div",{style:{marginTop:12,background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.6}},
         "✓ "+txDone.name+" · "+txDone.expenses+" expense"+(txDone.expenses===1?"":"s")+" totaling "+fmt(txDone.total)+" · "+txDone.sales+" sale"+(txDone.sales===1?"":"s"),
+        txDone.proof&&e("div",null,"Statement proof: "+txDone.proof.proved+" backed by a statement · "+txDone.proof.another+" paid another way · "+txDone.proof.missing+" not backed yet · "+txDone.proof.openLines+" statement line"+(txDone.proof.openLines===1?"":"s")+" not matched"),
         e("div",{style:{color:txDone.flags?"var(--t-amber)":"var(--t-green)"}},txDone.flags?txDone.flags+" thing"+(txDone.flags===1?"":"s")+" to review: open the \"To review\" tab before you send it.":"Nothing flagged.")));
   };
   // ══ end tax package ══
+
+  // ══ Management → 🏦 Statements: upload bank / card statements (CSV or PDF) and match every line to an expense — proof for your CPA (Statements.gs) ══
+  // Nothing here changes an expense unless you press "Add as expense". Matching only ever links a statement line to an expense you already entered.
+  const ST_KINDS=[["transfer","Transfer or card payment"],["loan","Loan (Kiavi etc.)"],["income","Income / deposit"],["nonproject","Not a project cost"],["ignore","Ignore"]];
+  const stKindName=k=>(ST_KINDS.find(x=>x[0]===k)||[0,k])[1];
+  const stNice=d=>d?new Date(String(d).slice(0,10)+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"}):"";
+  const stAccName=id=>(st.accounts.find(a=>a.id===id)||{}).name||"(removed account)";
+  const stApply=r=>{ if(r&&r.accounts) setSt({accounts:r.accounts||[],lines:r.lines||[],proofs:r.proofs||[]}); };
+  const stCall=async(action,body,okMsg)=>{
+    setStBusy(true);
+    try{ const r=await api("st."+action,body,0); stApply(r); if(okMsg) showToast(typeof okMsg==="function"?okMsg(r):okMsg); return r; }
+    catch(err){ showToast(/Unknown action|not defined|Statements/i.test(err.message)&&!/already|still|isn't|Give|Pick|no lines|limit/.test(err.message)?"Apps Script doesn't have Statements.gs yet. Add it, then Deploy → Manage deployments → ✏️ Edit → New version.":err.message,"error"); return null; }
+    finally{ setStBusy(false); }
+  };
+  const stLoadExps=async()=>{
+    if(stExpBusy) return; setStExpBusy(true);
+    try{
+      const list=projects.filter(p=>p&&p.id!=null), all=[];
+      for(let i=0;i<list.length;i+=4) await Promise.all(list.slice(i,i+4).map(async p=>{ const r=await api("getExpenses",{projectId:p.id},2);
+        (r.expenses||[]).forEach(x=>all.push({id:String(x.id),pid:String(p.id),name:String(p.name||p.id),general:/no budget/i.test(String(p.description||"")),date:String(x.date||"").slice(0,10),amount:Math.round((+x.amount||0)*100)/100,vendor:String(x.vendor||""),description:String(x.description||""),category:String(x.category||"")})); }));
+      setStExps(all);
+    }catch(err){ showToast("Couldn't read the expenses: "+err.message,"error"); }
+    finally{ setStExpBusy(false); }
+  };
+  const stOpenReview=(tab)=>{ setStTab(tab||"todo"); setStOpen(true); if(!stExps) stLoadExps(); };
+  const stYears=()=>{ const ys={}; st.lines.forEach(l=>{ ys[l.date.slice(0,4)]=1; }); return Object.keys(ys).sort().reverse(); };
+  const stProofMap=()=>{ const m={}; st.proofs.forEach(p=>{ m[p.expenseId]=p; }); return m; };
+  const stLineHasWork=l=>!l.kind&&!(l.links&&l.links.length);
+  const stPdfJsUrl="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js", stPdfWorkerUrl="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const stLoadPdfJs=()=>window.pdfjsLib?Promise.resolve(window.pdfjsLib):new Promise((res,rej)=>{
+    const s=document.createElement("script"); s.src=stPdfJsUrl;
+    s.onload=async()=>{ try{ const code=await (await fetch(stPdfWorkerUrl)).text(); window.pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([code],{type:"text/javascript"})); res(window.pdfjsLib); }catch(err){ rej(err); } };
+    s.onerror=()=>rej(new Error("couldn't load the PDF reader (check your connection, or use the CSV from your bank)")); document.head.appendChild(s); });
+  const stPdfText=async file=>{
+    const lib=await stLoadPdfJs(), doc=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise, out=[];
+    for(let p=1;p<=doc.numPages;p++){
+      const items=(await (await doc.getPage(p)).getTextContent()).items.filter(it=>String(it.str||"").trim()!=="").map(it=>({s:String(it.str),x:it.transform[4],y:it.transform[5]})).sort((a,b)=>b.y-a.y||a.x-b.x);
+      let cur=null; items.forEach(it=>{ if(!cur||Math.abs(cur.y-it.y)>2.5){ cur={y:it.y,parts:[]}; out.push(cur); } cur.parts.push(it); });
+    }
+    return out.map(l=>l.parts.sort((a,b)=>a.x-b.x).map(p=>p.s).join(" ").replace(/\s+/g," ").trim());
+  };
+  const stReadFile=async file=>{
+    const name=String(file.name||"");
+    if(/\.pdf$/i.test(name)||file.type==="application/pdf") return ST.readStatementText(await stPdfText(file));
+    return ST.readCsv(await file.text());
+  };
+  const stStartUpload=(accountId)=>setStUp({accountId:accountId||(st.accounts.length===1?st.accounts[0].id:""),name:"",kind:"card",fileName:"",parsed:null,sign:"neg",error:"",busy:false});
+  const stChooseFile=async file=>{
+    if(!file) return;
+    setStUp(u=>({...u,fileName:file.name,parsed:null,error:"",busy:true}));
+    try{
+      const r=await stReadFile(file);
+      if(r.error){ setStUp(u=>({...u,error:r.error,busy:false})); return; }
+      setStUp(u=>{ const acct=st.accounts.find(a=>a.id===u.accountId), had=acct&&st.lines.some(l=>l.accountId===acct.id);
+        return {...u,parsed:r,sign:had?acct.spendSign:ST.guessSign(r.lines,r.mode),busy:false}; });
+    }catch(err){ setStUp(u=>({...u,error:"Couldn't read that file: "+(err&&err.message||err),busy:false})); }
+  };
+  const stImport=async()=>{
+    const u=stUp; if(!u||!u.parsed||u.busy) return;
+    let accountId=u.accountId; const acct=st.accounts.find(a=>a.id===accountId);
+    setStUp({...u,busy:true});
+    try{
+      if(!accountId){ const nm=String(u.name||"").trim(); if(!nm){ showToast("Pick the account, or type a name for a new one.","error"); setStUp({...u,busy:false}); return; }
+        const r=await stCall("saveAccount",{name:nm,kind:u.kind,spendSign:u.sign}); if(!r){ setStUp({...u,busy:false}); return; } accountId=r.savedId; }
+      else if(acct&&acct.spendSign!==u.sign) await stCall("saveAccount",{id:acct.id,name:acct.name,kind:acct.kind,spendSign:u.sign,notes:acct.notes});
+      const lines=ST.applySign(u.parsed.lines,u.sign);
+      const r=await stCall("import",{accountId,label:u.fileName,lines},x=>x.added+" line"+(x.added===1?"":"s")+" added"+(x.duplicates?" · "+x.duplicates+" already there":"")+(x.skipped?" · "+x.skipped+" skipped":""));
+      if(r){ setStUp(null); stOpenReview("todo"); } else setStUp(x=>x&&{...x,busy:false});
+    }catch(err){ showToast("Upload failed: "+err.message,"error"); setStUp(x=>x&&{...x,busy:false}); }
+  };
+
+  // what the matcher currently suggests (recomputed whenever lines or expenses change)
+  const stSuggest=()=>{
+    if(!stExps) return {match:[],kinds:[]};
+    const pm=stProofMap(), m=ST.match(st.lines.filter(stLineHasWork),stExps,pm), k=ST.autoKinds(st.lines.filter(stLineHasWork),st.accounts);
+    const kinded={}; k.forEach(x=>{ kinded[x.lineId]=1; });
+    return {match:m.filter(s=>!kinded[s.lineId]),kinds:k};
+  };
+  const stBtn=(label,onClick,o)=>{ o=o||{}; return e("button",{style:{...S.btn(o.ghost?"ghost":undefined),fontSize:11,padding:"5px 11px",opacity:o.dis?0.4:1,cursor:o.dis?"not-allowed":"pointer",...(o.style||{})},disabled:stBusy||!!o.dis,onClick,...(o.id?{"data-testid":o.id}:{}),...(o.title?{title:o.title}:{})},label); };
+  const stExpLabel=x=>x?(x.name+" · "+(x.vendor||"(no vendor)")+(x.description?" · "+x.description:"")):"(an expense that was removed)";
+
+  const StCard=()=>{
+    const todo=st.lines.filter(stLineHasWork).length, accs=st.accounts;
+    return e("div",{"data-testid":"statements-card",style:{...S.card,marginBottom:16,padding:20}},
+      e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12,flexWrap:"wrap"}},
+        e("div",{style:{flex:"1 1 280px"}},
+          e("div",{style:{fontWeight:700,color:"var(--t-ink)"}},"🏦 Statements: prove your expenses"),
+          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"Upload each bank and card statement (CSV or PDF). The app matches every line to the expenses you entered, so you and your CPA can see what is backed up and what is missing.")),
+        e("div",{style:{display:"flex",gap:8,flexWrap:"wrap"}},
+          stBtn("⬆ Upload a statement",()=>stStartUpload(""),{id:"st-upload"}),
+          st.lines.length>0&&stBtn(todo?"Review matches ("+todo+")":"Review matches",()=>stOpenReview(todo?"todo":"matched"),{ghost:true,id:"st-review"}))),
+      stErr&&e("div",{style:{marginTop:10,fontSize:12.5,color:"var(--t-red)"}},/Unknown|not defined/i.test(stErr)?"Apps Script doesn't have Statements.gs yet. Add it, then Deploy → Manage deployments → ✏️ Edit → New version.":"Couldn't load statements: "+stErr),
+      !stErr&&stLoaded&&accs.length===0&&e("div",{style:{marginTop:12,fontSize:12.5,color:"var(--t-mute)"}},"No accounts yet. Press “Upload a statement” and name the account (for example “Langley Bank”, “Amex Lowe's”, “Home Depot card”)."),
+      accs.length>0&&e("div",{"data-testid":"st-accounts",style:{marginTop:12}},accs.map(a=>{
+        const ls=st.lines.filter(l=>l.accountId===a.id), ds=ls.map(l=>l.date).sort(), need=ls.filter(stLineHasWork).length;
+        return e("div",{key:a.id,"data-testid":"st-account",style:{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap",borderTop:"1px solid var(--t-line2)",padding:"9px 0"}},
+          e("div",{style:{minWidth:0,flex:"1 1 220px"}},
+            e("div",{style:{fontWeight:700,fontSize:13.5,color:"var(--t-ink)"}},(a.kind==="bank"?"🏛 ":"💳 ")+a.name),
+            e("div",{style:{fontSize:11.5,color:"var(--t-mute)",marginTop:2}},ls.length?ls.length+" lines · "+stNice(ds[0])+" to "+stNice(ds[ds.length-1])+(need?" · ":""):"No statements uploaded yet",need?e("span",{style:{color:"var(--t-amber)",fontWeight:700}},need+" to match"):null)),
+          e("div",{style:{display:"flex",gap:6}},stBtn("⬆ Upload",()=>stStartUpload(a.id),{ghost:true}),stBtn("Rename",()=>setStAcctForm({id:a.id,name:a.name,kind:a.kind}),{ghost:true})));
+      })));
+  };
+
+  const StUploadModal=()=>{
+    const u=stUp; if(!u) return null;
+    const acct=st.accounts.find(a=>a.id===u.accountId), p=u.parsed, norm=p?ST.applySign(p.lines,u.sign):[], tot=p?ST.totalsOf(norm):null, ds=p?norm.map(l=>l.date).sort():[];
+    const set=o=>setStUp(x=>({...x,...o}));
+    return overlay(()=>{ if(!u.busy) setStUp(null); },[
+      e("div",{key:"t","data-testid":"st-up-modal",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:4}},"Upload a statement"),
+      e("div",{key:"s",style:{fontSize:12,color:"var(--t-mute)",marginBottom:12,lineHeight:1.5}},"A CSV or PDF from your bank or card. It is read in your browser; only date, description and amount are saved (never account or card numbers). Uploading the same statement twice is safe."),
+      e("div",{key:"a",style:{display:"flex",gap:10,flexWrap:"wrap",marginBottom:10}},
+        fld("Which account?",e("select",{style:S.input,"aria-label":"Account","data-testid":"st-up-account",value:u.accountId,disabled:u.busy,onChange:ev=>{ const a=st.accounts.find(x=>x.id===ev.target.value), had=a&&st.lines.some(l=>l.accountId===a.id); set({accountId:ev.target.value,...(had&&p?{sign:a.spendSign}:{})}); }},
+          e("option",{value:""},"＋ A new account…"),...st.accounts.map(a=>e("option",{key:a.id,value:a.id},a.name)))),
+        !u.accountId&&fld("New account name",e("input",{style:S.input,"aria-label":"New account name","data-testid":"st-up-name",placeholder:"e.g. Amex Lowe's",value:u.name,disabled:u.busy,onChange:ev=>set({name:ev.target.value})})),
+        !u.accountId&&fld("Type",e("select",{style:S.input,"aria-label":"Account type",value:u.kind,disabled:u.busy,onChange:ev=>set({kind:ev.target.value})},e("option",{value:"card"},"Credit card"),e("option",{value:"bank"},"Bank account")),0.6)),
+      e("div",{key:"f",style:{marginBottom:10}},e("label",{style:S.label},"Statement file (.csv or .pdf)"),
+        e("input",{type:"file",accept:".csv,.pdf,text/csv,application/pdf","aria-label":"Statement file","data-testid":"st-up-file",disabled:u.busy,onChange:ev=>{ const f=ev.target.files&&ev.target.files[0]; stChooseFile(f); ev.target.value=""; }})),
+      u.busy&&!p&&e("div",{key:"b",style:{fontSize:12.5,color:"var(--t-mute)"}},"Reading "+u.fileName+"…"),
+      u.error&&e("div",{key:"er","data-testid":"st-up-error",style:{fontSize:12.5,color:"var(--t-red)",marginBottom:8}},u.error),
+      p&&e("div",{key:"p","data-testid":"st-up-preview",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.6,marginBottom:10}},
+        e("div",{style:{fontWeight:700}},"Read "+tot.n+" line"+(tot.n===1?"":"s")+" from "+u.fileName+" ("+stNice(ds[0])+" to "+stNice(ds[ds.length-1])+")"),
+        e("div",null,"Money spent / paid out: "+fmt(tot.spent)+" · Credits, refunds, payments in: "+fmt(tot.credits)),
+        p.skipped?e("div",{style:{color:"var(--t-amber)"}},p.skipped+" row"+(p.skipped===1?"":"s")+" skipped (no valid date or amount)."):null,
+        p.kind==="generic"?e("div",{style:{color:"var(--t-amber)"}},"This PDF has an unfamiliar layout. Check the lines below against your statement before importing."):null,
+        e("div",{style:{marginTop:8,display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},e("span",null,"In this file, money out / charges are shown as:"),
+          e("button",{style:{...S.btn(u.sign==="neg"?undefined:"ghost"),fontSize:11,padding:"4px 10px"},"data-testid":"st-sign-neg",disabled:u.busy,onClick:()=>set({sign:"neg"})},"negative numbers (−)"),
+          e("button",{style:{...S.btn(u.sign==="pos"?undefined:"ghost"),fontSize:11,padding:"4px 10px"},"data-testid":"st-sign-pos",disabled:u.busy,onClick:()=>set({sign:"pos"})},"positive numbers (+)")),
+        e("div",{style:{marginTop:8,maxHeight:170,overflowY:"auto",borderTop:"1px solid var(--t-line)"}},norm.slice(0,8).map((l,i)=>e("div",{key:i,style:{display:"flex",justifyContent:"space-between",gap:10,padding:"3px 0",fontSize:11.5}},
+          e("span",{style:{minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},stNice(l.date)+" · "+l.description),e("span",{style:{fontWeight:700,color:l.amount<0?"var(--t-green)":"var(--t-ink)"}},l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount)))),
+          norm.length>8&&e("div",{style:{fontSize:11,color:"var(--t-mute)",paddingTop:3}},"… and "+(norm.length-8)+" more"))),
+      e("div",{key:"btn",style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:6}},
+        e("button",{style:S.btn("ghost"),disabled:u.busy,onClick:()=>setStUp(null)},"Cancel"),
+        e("button",{style:{...S.btn(),opacity:(!p||u.busy)?0.5:1},"data-testid":"st-up-go",disabled:!p||u.busy,onClick:stImport},u.busy&&p?"Importing…":p?"Import "+tot.n+" lines":"Import"))
+    ]);
+  };
+
+  const StAcctModal=()=>{
+    const f=stAcctForm; if(!f) return null;
+    return overlay(()=>setStAcctForm(null),[
+      e("div",{key:"t",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:12}},"Rename account"),
+      e("div",{key:"f",style:{display:"flex",gap:10,flexWrap:"wrap"}},fld("Name",e("input",{style:S.input,"aria-label":"Account name",value:f.name,onChange:ev=>{const v=ev.target.value;setStAcctForm(x=>({...x,name:v}));}}))),
+      e("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}},e("button",{style:S.btn("ghost"),onClick:()=>setStAcctForm(null)},"Cancel"),
+        e("button",{style:S.btn(),disabled:stBusy,onClick:async()=>{ const a=st.accounts.find(x=>x.id===f.id); const r=await stCall("saveAccount",{id:f.id,name:f.name,kind:a?a.kind:f.kind,spendSign:a?a.spendSign:"neg",notes:a?a.notes:""},"Saved."); if(r) setStAcctForm(null); }},"Save"))
+    ]);
+  };
+
+  const StPickModal=()=>{
+    const pk=stPick; if(!pk||!stExps) return null;
+    const rem=ST.remainingMap(stExps,st.lines), l=pk.line, q=String(pk.q||"").trim().toLowerCase(), ld=ST.dayNum(l.date);
+    let list;
+    if(q){ list=stExps.filter(x=>Math.abs(rem[x.id])>0.004&&((x.vendor+" "+x.description+" "+x.name+" "+x.amount.toFixed(2)+" "+x.date).toLowerCase().indexOf(q)>=0)).sort((a,b)=>Math.abs(ST.dayNum(a.date)-ld)-Math.abs(ST.dayNum(b.date)-ld)).slice(0,30); }
+    else list=ST.candidates(l,stExps,rem,8).map(c=>c.x);
+    const sel=pk.sel, ids=Object.keys(sel), sum=Math.round(ids.reduce((s,id)=>s+(parseFloat(sel[id])||0),0)*100)/100, bad=ids.some(id=>isNaN(parseFloat(sel[id])));
+    const diff=Math.round((l.amount-sum)*100)/100;
+    return overlay(()=>setStPick(null),[
+      e("div",{key:"t","data-testid":"st-pick-modal",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:4}},"Which expense is this?"),
+      e("div",{key:"l",style:{fontSize:12.5,color:"var(--t-ink4)",marginBottom:10,lineHeight:1.5}},stNice(l.date)+" · "+stAccName(l.accountId)+" · "+l.description+" · ",e("b",null,l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount))),
+      e("input",{key:"q",style:{...S.input,marginBottom:8},"aria-label":"Search expenses","data-testid":"st-pick-search",placeholder:"Search by vendor, project, description or amount…",value:pk.q,onChange:ev=>{const v=ev.target.value;setStPick(x=>({...x,q:v}));}}),
+      e("div",{key:"h",style:{fontSize:11,color:"var(--t-mute)",marginBottom:4}},q?(list.length?"Matching expenses (not yet fully covered by a statement)":"Nothing found."):(list.length?"Closest expenses by amount and date":"No expense with a similar amount. Search above, or use “Add as expense”.")),
+      e("div",{key:"ls",style:{maxHeight:300,overflowY:"auto"}},list.map(x=>{ const on=sel[x.id]!==undefined;
+        return e("div",{key:x.id,"data-testid":"st-pick-row",style:{display:"flex",gap:8,alignItems:"center",borderTop:"1px solid var(--t-line2)",padding:"7px 0",fontSize:12.5}},
+          e("input",{type:"checkbox","aria-label":"Select "+stExpLabel(x),checked:on,onChange:()=>setStPick(p=>{ const s={...p.sel}; if(s[x.id]!==undefined) delete s[x.id]; else s[x.id]=String(rem[x.id]); return {...p,sel:s}; })}),
+          e("div",{style:{flex:1,minWidth:0}},e("div",{style:{color:"var(--t-ink)",fontWeight:600}},stExpLabel(x)),e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(x.date)+" · expense "+fmt(x.amount)+(Math.abs(rem[x.id]-x.amount)>0.004?" · "+fmt(rem[x.id])+" still uncovered":""))),
+          on&&e("input",{style:{...S.input,width:96,padding:"5px 8px"},"aria-label":"Amount covered by this line",value:sel[x.id],onChange:ev=>{const v=ev.target.value;setStPick(p=>({...p,sel:{...p.sel,[x.id]:v}}));}}));
+      })),
+      ids.length>0&&e("div",{key:"sum","data-testid":"st-pick-sum",style:{fontSize:12,marginTop:8,color:Math.abs(diff)<0.005?"var(--t-green)":"var(--t-amber)"}},Math.abs(diff)<0.005?"Adds up to the statement line exactly.":"Selected "+fmt(sum)+" of "+fmt(l.amount)+" ("+(diff>0?fmt(diff)+" left over":fmt(-diff)+" too much")+"). You can still link it."),
+      e("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:12}},e("button",{style:S.btn("ghost"),onClick:()=>setStPick(null)},"Cancel"),
+        e("button",{style:{...S.btn(),opacity:(!ids.length||bad)?0.5:1},"data-testid":"st-pick-link",disabled:!ids.length||bad||stBusy,onClick:async()=>{
+          const links=ids.map(id=>{ const x=stExps.find(y=>y.id===id); return {p:x?x.pid:"",e:id,a:Math.round(parseFloat(sel[id])*100)/100}; });
+          const r=await stCall("link",{lineId:l.id,links:(l.links||[]).concat(links)},"Linked."); if(r) setStPick(null); }},"Link"))
+    ]);
+  };
+
+  const stGuessVendor=d=>/amazon|amzn/i.test(d)?"Amazon":/lowe/i.test(d)?"Lowe's":/home ?depot/i.test(d)?"Home Depot":/wayfair|^wf\*/i.test(d)?"Wayfair":/floor and decor|floor & decor/i.test(d)?"Floor & Decor":String(d||"").replace(/[*#]/g," ").replace(/\b\d{3,}\b.*$/,"").replace(/\s+/g," ").trim().split(" ").slice(0,3).map(w=>w.charAt(0)+w.slice(1).toLowerCase()).join(" ");
+  const StAddModal=()=>{
+    const f=stAdd; if(!f) return null; const l=f.line, set=o=>setStAdd(x=>({...x,...o}));
+    const cats=REHAB_CATEGORIES.concat(["Loan Expenses"]);
+    return overlay(()=>{ if(!f.busy) setStAdd(null); },[
+      e("div",{key:"t","data-testid":"st-add-modal",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:4}},"Add as an expense"),
+      e("div",{key:"s",style:{fontSize:12,color:"var(--t-mute)",marginBottom:12,lineHeight:1.5}},"This statement line has no expense yet. Choose the project; the amount and date come from the statement."),
+      e("div",{key:"f1",style:{display:"flex",gap:10,flexWrap:"wrap",marginBottom:8}},
+        fld("Project",e("select",{style:S.input,"aria-label":"Project","data-testid":"st-add-project",value:f.projectId,onChange:ev=>set({projectId:ev.target.value})},e("option",{value:""},"Choose…"),...projects.filter(p=>p&&p.id!=null).map(p=>e("option",{key:p.id,value:String(p.id)},p.name||p.id)))),
+        fld("Category",e("select",{style:S.input,"aria-label":"Category",value:f.category,onChange:ev=>set({category:ev.target.value})},...cats.map(c=>e("option",{key:c,value:c},c))))),
+      e("div",{key:"f2",style:{display:"flex",gap:10,flexWrap:"wrap",marginBottom:8}},
+        fld("Vendor",e("input",{style:S.input,"aria-label":"Vendor",value:f.vendor,onChange:ev=>set({vendor:ev.target.value})})),
+        fld("Description",e("input",{style:S.input,"aria-label":"Description",value:f.description,onChange:ev=>set({description:ev.target.value})}))),
+      e("div",{key:"f3",style:{fontSize:12.5,color:"var(--t-ink4)",marginBottom:10}},stNice(l.date)+" · "+stAccName(l.accountId)+" · "+l.description+" · ",e("b",null,fmt(l.amount))),
+      e("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end"}},e("button",{style:S.btn("ghost"),disabled:f.busy,onClick:()=>setStAdd(null)},"Cancel"),
+        e("button",{style:{...S.btn(),opacity:(!f.projectId||f.busy)?0.5:1},"data-testid":"st-add-save",disabled:!f.projectId||f.busy,onClick:async()=>{
+          set({busy:true});
+          try{
+            const p=projects.find(x=>String(x.id)===String(f.projectId)), exp={id:genId(),description:f.description||l.description,amount:l.amount,date:l.date,category:f.category,vendor:f.vendor,notes:"Added from "+stAccName(l.accountId)+" statement"};
+            await api("addExpense",{projectId:f.projectId,expense:exp});
+            if(String(f.projectId)===String(activeId)) setExpenses(prev=>[...prev,exp]);
+            setStExps(prev=>(prev||[]).concat([{id:exp.id,pid:String(f.projectId),name:String(p&&p.name||f.projectId),general:false,date:exp.date,amount:exp.amount,vendor:exp.vendor,description:exp.description,category:exp.category}]));
+            const r=await stCall("link",{lineId:l.id,links:[{p:String(f.projectId),e:exp.id,a:l.amount}]},"Expense added and matched.");
+            setStAdd(null); if(!r) showToast("The expense was added, but linking it failed. Match it by hand.","error");
+          }catch(err){ showToast("Couldn't add the expense: "+err.message,"error"); set({busy:false}); }
+        }},f.busy?"Adding…":"Add expense"))
+    ]);
+  };
+
+  const StReviewModal=()=>{
+    if(!stOpen) return null;
+    const exps=stExps||[], pm=stProofMap(), sg=stSuggest(), sgBy={}; sg.match.forEach(s=>{ sgBy[s.lineId]=s; });
+    const expBy={}; exps.forEach(x=>{ expBy[x.id]=x; });
+    const years=stYears(), yr=stYear||(years[0]||"");
+    const inScope=l=>(!stAcct||l.accountId===stAcct)&&(!yr||l.date.slice(0,4)===yr);
+    const lines=st.lines.filter(inScope);
+    const todo=lines.filter(stLineHasWork), done=lines.filter(l=>l.links&&l.links.length), other=lines.filter(l=>l.kind);
+    const yExps=exps.filter(x=>!yr||x.date.slice(0,4)===yr), cov=ST.coverage(yExps,st.lines,pm);
+    const need=yExps.filter(x=>cov[x.id].status==="none"||cov[x.id].status==="partial");
+    const proved=yExps.filter(x=>cov[x.id].status==="proved"), another=yExps.filter(x=>cov[x.id].status==="another");
+    const sum=xs=>xs.reduce((s,x)=>s+Math.abs(x.amount),0);
+    const hi=sg.match.filter(s=>s.conf==="high"&&todo.some(l=>l.id===s.lineId)), kindsHere=sg.kinds.filter(k=>todo.some(l=>l.id===k.lineId));
+    const more=t=>stMore[t]||60, showMore=(t,n)=>n>more(t)&&e("div",{style:{textAlign:"center",padding:8}},stBtn("Show more ("+(n-more(t))+")",()=>setStMore(m=>({...m,[t]:more(t)+100})),{ghost:true}));
+    const tabBtn=(id,label,n)=>e("button",{key:id,"data-testid":"st-tab-"+id,style:{...S.btn(stTab===id?undefined:"ghost"),fontSize:12,padding:"6px 12px"},onClick:()=>setStTab(id)},label+" ("+n+")");
+    const lineHead=l=>e("div",{style:{display:"flex",justifyContent:"space-between",gap:10,alignItems:"baseline"}},
+      e("div",{style:{minWidth:0}},e("div",{style:{fontSize:13,color:"var(--t-ink)",fontWeight:600,wordBreak:"break-word"}},l.description),e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(l.date)+" · "+stAccName(l.accountId)+(l.sub?" · "+l.sub:""))),
+      e("div",{style:{fontWeight:800,fontSize:14,whiteSpace:"nowrap",color:l.amount<0?"var(--t-green)":"var(--t-ink)"}},l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount)));
+    const expLine=x=>stExpLabel(x)+(x?" · "+stNice(x.date)+" · "+fmt(x.amount):"");
+    const todoRow=l=>{ const s=sgBy[l.id], x=s&&s.links.length===1?expBy[s.links[0].e]:null;
+      return e("div",{key:l.id,"data-testid":"st-todo",style:{borderTop:"1px solid var(--t-line2)",padding:"10px 0"}},
+        lineHead(l),
+        s&&e("div",{"data-testid":"st-suggestion",style:{marginTop:6,background:"var(--t-inset)",borderRadius:8,padding:"7px 10px",fontSize:12,color:"var(--t-ink4)"}},
+          e("div",{style:{fontWeight:700,color:s.conf==="high"?"var(--t-green)":"var(--t-amber)"}},(s.conf==="high"?"Looks like this expense":"Possible match, please check")+" ("+s.why+")"),
+          s.links.map(k=>e("div",{key:k.e},expLine(expBy[k.e])+(s.links.length>1?" · covers "+fmt(k.a):""))),
+          e("div",{style:{marginTop:5,display:"flex",gap:6}},stBtn("✓ Match",()=>stCall("link",{lineId:l.id,links:s.links},"Matched."),{id:"st-accept"}))),
+        e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginTop:7,alignItems:"center"}},
+          stBtn("Pick expense…",()=>setStPick({line:l,sel:{},q:""}),{ghost:true,id:"st-pick"}),
+          stBtn("＋ Add as expense",()=>setStAdd({line:l,projectId:"",category:"Materials",vendor:stGuessVendor(l.description),description:"",busy:false}),{ghost:true,id:"st-add"}),
+          e("select",{style:{...S.input,width:"auto",padding:"4px 8px",fontSize:11},"aria-label":"Mark this line as","data-testid":"st-mark",value:"",disabled:stBusy,onChange:ev=>{ const k=ev.target.value; if(k) stCall("setKind",{ids:[l.id],kind:k},"Marked: "+stKindName(k)); }},
+            e("option",{value:""},"Mark as…"),...ST_KINDS.map(([k,n])=>e("option",{key:k,value:k},n)))));
+    };
+    const doneRow=l=>e("div",{key:l.id,"data-testid":"st-done",style:{borderTop:"1px solid var(--t-line2)",padding:"10px 0"}},lineHead(l),
+      e("div",{style:{marginTop:5,paddingLeft:10,borderLeft:"3px solid var(--t-green)"}},l.links.map(k=>e("div",{key:k.e},expLine(expBy[k.e]||null)+(l.links.length>1||(expBy[k.e]&&Math.abs(expBy[k.e].amount-k.a)>0.004)?" · covers "+fmt(k.a):"")))),
+      e("div",{style:{marginTop:6}},stBtn("Unlink",()=>stCall("link",{lineId:l.id,links:[]},"Unlinked."),{ghost:true,id:"st-unlink"})));
+    const otherRow=l=>e("div",{key:l.id,"data-testid":"st-other",style:{borderTop:"1px solid var(--t-line2)",padding:"10px 0"}},lineHead(l),
+      e("div",{style:{marginTop:5,fontSize:12,color:"var(--t-mute)"}},stKindName(l.kind)+(l.note?" · "+l.note:"")),
+      e("div",{style:{marginTop:6}},stBtn("Undo",()=>stCall("setKind",{ids:[l.id],kind:""},"Back in “To match”."),{ghost:true,id:"st-undo"})));
+    const proofForm=stProofForm;
+    const expRow=x=>{ const c=cov[x.id], pf=c.proof, editing=proofForm&&proofForm.id===x.id;
+      return e("div",{key:x.id,"data-testid":"st-exp",style:{borderTop:"1px solid var(--t-line2)",padding:"10px 0"}},
+        e("div",{style:{display:"flex",justifyContent:"space-between",gap:10,alignItems:"baseline"}},
+          e("div",{style:{minWidth:0}},e("div",{style:{fontSize:13,color:"var(--t-ink)",fontWeight:600}},(x.vendor||"(no vendor)")+(x.description?" · "+x.description:"")),e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(x.date)+" · "+x.name+(x.category?" · "+x.category:""))),
+          e("div",{style:{fontWeight:800,fontSize:14,whiteSpace:"nowrap",color:x.amount<0?"var(--t-green)":"var(--t-ink)"}},fmt(x.amount))),
+        c.status==="partial"&&e("div",{style:{fontSize:12,color:"var(--t-amber)",marginTop:3}},"Statements cover "+fmt(c.applied)+" of "+fmt(x.amount)+"."),
+        c.status==="another"&&e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3}},"Paid another way: "+({cash:"cash",other:"another card or account",later:"statement not uploaded yet"}[pf.status]||pf.status)+(pf.note?" · "+pf.note:"")),
+        editing?e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginTop:7,alignItems:"center"}},
+          e("select",{style:{...S.input,width:"auto",padding:"4px 8px",fontSize:12},"aria-label":"How was it paid","data-testid":"st-proof-status",value:proofForm.status,onChange:ev=>{const v=ev.target.value;setStProofForm(f=>({...f,status:v}));}},
+            e("option",{value:"cash"},"Cash"),e("option",{value:"other"},"Another card or account"),e("option",{value:"later"},"Statement not uploaded yet")),
+          e("input",{style:{...S.input,flex:"1 1 160px",padding:"5px 8px",fontSize:12},"aria-label":"Note","data-testid":"st-proof-note",placeholder:"Note (optional), e.g. paid painter in cash",value:proofForm.note,onChange:ev=>{const v=ev.target.value;setStProofForm(f=>({...f,note:v}));}}),
+          stBtn("Save",async()=>{ const r=await stCall("setProof",{expenseId:x.id,projectId:x.pid,status:proofForm.status,note:proofForm.note},"Marked."); if(r) setStProofForm(null); },{id:"st-proof-save"}),stBtn("Cancel",()=>setStProofForm(null),{ghost:true}))
+        :e("div",{style:{display:"flex",gap:6,marginTop:7}},
+          c.status==="another"?stBtn("Remove mark",()=>stCall("setProof",{expenseId:x.id,status:""},"Mark removed."),{ghost:true}):stBtn("Paid another way…",()=>setStProofForm({id:x.id,status:"cash",note:""}),{ghost:true,id:"st-proof"}),
+          c.status==="another"&&stBtn("Edit",()=>setStProofForm({id:x.id,status:pf.status,note:pf.note||""}),{ghost:true})));
+    };
+    const needList=need.concat(another).sort((a,b)=>a.date<b.date?-1:1);
+    const body=stTab==="todo"?e("div",null,
+        hi.length>0&&e("div",{"data-testid":"st-confirm-banner",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",marginBottom:8,fontSize:12.5,color:"var(--t-ink4)",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}},
+          e("span",null,"✓ "+hi.length+" obvious match"+(hi.length===1?"":"es")+" found (same amount, close dates, only one possibility)."),
+          stBtn("Confirm all "+hi.length,()=>stCall("linkMany",{items:hi.map(s=>({lineId:s.lineId,links:s.links}))},r=>"Matched "+r.linked+" lines."),{id:"st-confirm-all"})),
+        kindsHere.length>0&&e("div",{"data-testid":"st-kinds-banner",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",marginBottom:8,fontSize:12.5,color:"var(--t-ink4)",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}},
+          e("span",null,kindsHere.length+" line"+(kindsHere.length===1?" looks":"s look")+" like a transfer, card payment, loan or interest, not a project cost."),
+          stBtn("Mark them",async()=>{ const g={}; kindsHere.forEach(k=>{ const key=k.kind+"|"+k.note; (g[key]=g[key]||{kind:k.kind,note:k.note,ids:[]}).ids.push(k.lineId); }); let n=0; for(const key of Object.keys(g)){ const r=await stCall("setKind",{ids:g[key].ids,kind:g[key].kind,note:g[key].note}); if(r) n+=r.changed||0; } showToast("Marked "+n+" lines."); },{id:"st-mark-all"})),
+        !stExps&&e("div",{style:{fontSize:12.5,color:"var(--t-mute)",padding:"8px 0"}},"Reading your expenses to find matches…"),
+        todo.length===0?e("div",{style:{fontSize:13,color:"var(--t-green)",padding:"14px 0"}},"✓ Every line in this view is matched or marked."):todo.slice(0,more("todo")).map(todoRow),showMore("todo",todo.length))
+      :stTab==="matched"?e("div",null,done.length===0?e("div",{style:{fontSize:13,color:"var(--t-mute)",padding:"14px 0"}},"Nothing matched yet."):done.slice(0,more("matched")).map(doneRow),showMore("matched",done.length))
+      :stTab==="other"?e("div",null,other.length===0?e("div",{style:{fontSize:13,color:"var(--t-mute)",padding:"14px 0"}},"No transfers or other lines marked yet."):other.slice(0,more("other")).map(otherRow),showMore("other",other.length))
+      :e("div",null,
+        e("div",{"data-testid":"st-proof-summary",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",marginBottom:8,fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.6}},
+          e("b",null,yr?yr+": ":""),proved.length+" of "+yExps.length+" expenses ("+fmt(sum(proved))+" of "+fmt(sum(yExps))+") are backed by a statement line. ",
+          another.length?another.length+" marked paid another way ("+fmt(sum(another))+"). ":"",need.length+" still need a statement ("+fmt(sum(need))+")."),
+        !stExps?e("div",{style:{fontSize:12.5,color:"var(--t-mute)"}},"Reading your expenses…"):needList.length===0?e("div",{style:{fontSize:13,color:"var(--t-green)",padding:"14px 0"}},"✓ Every expense in "+(yr||"this view")+" is backed by a statement."):needList.slice(0,more("exp")).map(expRow),showMore("exp",needList.length));
+    return e("div",{style:{position:"fixed",inset:0,background:"#000c",display:"flex",alignItems:"center",justifyContent:"center",zIndex:50,padding:12},onMouseDown:ev=>{ if(ev.target===ev.currentTarget) setStOpen(false); }},
+      e("div",{"data-testid":"st-review-modal",style:{...S.card,width:"100%",maxWidth:900,maxHeight:"calc(100vh - 24px)",overflowY:"auto",padding:18}},
+        e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}},
+          e("div",{style:{fontSize:17,fontWeight:700,color:"var(--t-ink)"}},"🏦 Statements"),
+          e("div",{style:{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}},
+            e("select",{style:{...S.input,width:"auto",padding:"6px 8px",fontSize:12},"aria-label":"Account filter","data-testid":"st-filter-account",value:stAcct,onChange:ev=>setStAcct(ev.target.value)},e("option",{value:""},"All accounts"),...st.accounts.map(a=>e("option",{key:a.id,value:a.id},a.name))),
+            e("select",{style:{...S.input,width:"auto",padding:"6px 8px",fontSize:12},"aria-label":"Year","data-testid":"st-filter-year",value:yr,onChange:ev=>setStYear(ev.target.value)},...years.map(y=>e("option",{key:y,value:y},y))),
+            stBtn("⬆ Upload",()=>stStartUpload(stAcct),{ghost:true}),
+            stBtn("↻",()=>{ setStExps(null); stLoadExps(); },{ghost:true,title:"Re-read the expenses"}),
+            e("button",{style:S.btn("ghost"),"aria-label":"Close","data-testid":"st-close",onClick:()=>setStOpen(false)},"✕"))),
+        e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}},tabBtn("todo","To match",todo.length),tabBtn("matched","Matched",done.length),tabBtn("other","Transfers & other",other.length),tabBtn("exp","Expenses without proof",needList.length)),
+        body));
+  };
+  // ══ end statements ══
 
   // ══ Management → Payment reminders: credit cards, loans, insurance… with amount + due date, "Mark paid", and a saved history (Loans.gs) ══
   // The same reminders go into the daily briefing email (overdue / today / next 14 days). State lives with the other loan state (see assemble.py).
@@ -6657,6 +7193,7 @@ function App() {
       CkCard(),
       PaymentsCard(),
       CompanyLoansCard(),
+      StCard(),
       TaxCard(),
 
       // In Progress Projects
@@ -6870,6 +7407,11 @@ function App() {
     ReceiptModal(),
     CkNewModal(),
     CkTemplateModal(),
+    StReviewModal(),
+    StUploadModal(),
+    StPickModal(),
+    StAddModal(),
+    StAcctModal(),
     delConfirm&&e("div",{style:{position:"fixed",inset:0,background:"#000c",display:"flex",alignItems:"center",justifyContent:"center",zIndex:50,padding:16}},
       e("div",{style:{...S.card,maxWidth:360,width:"100%"}},
         e("div",{style:{fontWeight:700,fontSize:16,marginBottom:8,color:"var(--t-ink)"}},"Delete "+(delConfirm.type==="project"?"Project":delConfirm.type==="task"?"Task":delConfirm.type==="quote"?"Quote":"Expense")+"?"),
