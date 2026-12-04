@@ -2704,7 +2704,7 @@ function App() {
   const [payItems,setPayItems] = useState([]); const [payLog,setPayLog] = useState([]); const [payEdit,setPayEdit] = useState(null); const [payMark,setPayMark] = useState(null); const [payOpen,setPayOpen] = useState({}); const [payBusy,setPayBusy] = useState(false); const [payShowHist,setPayShowHist] = useState(false); const [payShowIdle,setPayShowIdle] = useState(false);   // Management → Payment reminders
   const [rcItems,setRcItems] = useState([]); const [rcLoaded,setRcLoaded] = useState(false); const [rcErr,setRcErr] = useState(""); const [rcBusy,setRcBusy] = useState(false); const [rcEdit,setRcEdit] = useState(null); const [rcEdits,setRcEdits] = useState({}); const [rcShowDone,setRcShowDone] = useState(false);   // Management → Receipts to review
   const [ck,setCk] = useState({template:[],lists:[],items:[]}); const [ckLoaded,setCkLoaded] = useState(false); const [ckErr,setCkErr] = useState(""); const [ckBusy,setCkBusy] = useState(false); const [ckOpen,setCkOpen] = useState({}); const [ckEditMode,setCkEditMode] = useState({}); const [ckIns,setCkIns] = useState(null); const [ckItemEdit,setCkItemEdit] = useState(null); const [ckAdd,setCkAdd] = useState({}); const [ckNew,setCkNew] = useState(null); const [ckTplOpen,setCkTplOpen] = useState(false); const [ckPick,setCkPick] = useState({}); const [ckRename,setCkRename] = useState(null);   // Management → Project checklists
-  const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null); const [stSelL,setStSelL] = useState({}); const [stSelE,setStSelE] = useState({}); const [stQL,setStQL] = useState(""); const [stQE,setStQE] = useState(""); const [stEProj,setStEProj] = useState(""); const [stEAll,setStEAll] = useState(false);
+  const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null); const [stSelL,setStSelL] = useState({}); const [stSelE,setStSelE] = useState({}); const [stQL,setStQL] = useState(""); const [stQE,setStQE] = useState(""); const [stEProj,setStEProj] = useState(""); const [stEShow,setStEShow] = useState("need");
   const [dsItems,setDsItems] = useState([]); const [dsLoadedFor,setDsLoadedFor] = useState(null); const [dsErr,setDsErr] = useState(""); const [dsBusy,setDsBusy] = useState(false);   // 🎨 Design Decisions
   const [txYear,setTxYear] = useState(()=>{const d=new Date();return String(d.getMonth()<2?d.getFullYear()-1:d.getFullYear());}); const [txBusy,setTxBusy] = useState(""); const [txDone,setTxDone] = useState(null);   // tax package
   const [vpOpen,setVpOpen] = useState(null); const [vpAdding,setVpAdding] = useState(null); const [vpCat,setVpCat] = useState("Other"); const vpAddingRef = useRef(false);   // vendor picker
@@ -3472,6 +3472,8 @@ function App() {
     // ── statement proof: which expenses are backed by a bank / card statement line ──
     const SM=stm||{accounts:[],lines:[],proofs:[]}, stmOn=SM.accounts.length>0&&SM.lines.length>0;
     const accName=id=>(SM.accounts.find(a=>a.id===id)||{}).name||"(removed account)";
+    const incLabel=e=>{ const m=/^in:(draw|sale):(.+)$/.exec(String(e)); if(!m) return ""; if(m[1]==="sale"){ const x=byId[m[2]]; return "Home sale · "+(x?x.name:m[2]); }
+      const d=draws.find(q=>String(q.id)===m[2]), x=d&&byId[String(d.projectId)]; return "Loan draw #"+((d&&d.drawNumber)||"")+" · "+(x?x.name:""); };
     const KIND_NAME={transfer:"Transfer / card payment",loan:"Loan",income:"Income / deposit",nonproject:"Not a project cost",ignore:"Ignored"};
     // ── loan draws (draw by draw) and loan payments (interest, fees) ──
     const drawRows=[];
@@ -3479,10 +3481,11 @@ function App() {
       if(!when||when.slice(0,4)!==Y) return;
       if(d.status==="Funded"&&!fd) flag("Medium",x.name,"Draw #"+(d.drawNumber||"")+" is Funded but has no funded date","Add the date the money arrived, so it's counted in the right year.");
       const L=loanOf(pid)||{};
-      drawRows.push({project:x.name,lender:String(L.lender||""),num:d.drawNumber,requested:rd,funded:fd,status:String(d.status||""),requestedAmt:txN(d.amountRequested),fundedAmt:d.status==="Funded"?(txN(d.amountFunded)||txN(d.amountRequested)):0,fee:txN(d.fee),notes:String(d.notes||"")}); });
+      drawRows.push({id:String(d.id),project:x.name,lender:String(L.lender||""),num:d.drawNumber,requested:rd,funded:fd,status:String(d.status||""),requestedAmt:txN(d.amountRequested),fundedAmt:d.status==="Funded"?(txN(d.amountFunded)||txN(d.amountRequested)):0,fee:txN(d.fee),notes:String(d.notes||"")}); });
     drawRows.sort((a,b)=>(a.funded||a.requested)<(b.funded||b.requested)?-1:1);
     // a funded draw should show up as a deposit (negative "spent" amount) in a bank statement a few days later — information only, nothing is linked
     drawRows.forEach(r=>{ r.deposit=""; if(!stmOn||r.status!=="Funded"||!r.funded) return;
+      const lk=SM.lines.find(l=>(l.links||[]).some(k=>k.e==="in:draw:"+r.id)); if(lk){ r.deposit="Deposit on statement (matched): "+accName(lk.accountId)+" "+lk.date+" "+txUsd(-lk.amount); return; }
       const fd=ST.dayNum(r.funded), tries=[r.fundedAmt,txR2(r.fundedAmt-r.fee)].filter((v,i,a)=>v>0&&a.indexOf(v)===i);
       const hit=SM.lines.find(l=>l.amount<0&&tries.some(t=>Math.abs(-l.amount-t)<0.015)&&ST.dayNum(l.date)!==null&&ST.dayNum(l.date)>=fd-3&&ST.dayNum(l.date)<=fd+10);
       if(hit) { r.hitLine=hit; r.deposit="Deposit on statement: "+accName(hit.accountId)+" "+hit.date+" "+txUsd(-hit.amount); }
@@ -3509,7 +3512,7 @@ function App() {
       const yl=SM.lines.filter(l=>inY(l.date)).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
       const lineRows=yl.map(l=>({account:accName(l.accountId),sub:l.sub||"",date:l.date,desc:l.description,amount:l.amount,
         status:(l.links&&l.links.length)?"Matched":l.kind?KIND_NAME[l.kind]||l.kind:drawOf[l.id]?"Loan draw":"NOT MATCHED",
-        to:drawOf[l.id]&&!(l.links&&l.links.length)?"Draw #"+(drawOf[l.id].num||"")+" · "+drawOf[l.id].project+" · funded "+drawOf[l.id].funded:(l.links||[]).map(k=>{ const x=expById[k.e]; return x?x.project+" · "+(x.vendor||"(no vendor)")+(x.desc?" · "+x.desc:""):"(removed expense)"; }).join(" | "),
+        to:drawOf[l.id]&&!(l.links&&l.links.length)?"Draw #"+(drawOf[l.id].num||"")+" · "+drawOf[l.id].project+" · funded "+drawOf[l.id].funded:(l.links||[]).map(k=>{ const x=expById[k.e]; return x?x.project+" · "+(x.vendor||"(no vendor)")+(x.desc?" · "+x.desc:""):(incLabel(k.e)||"(removed expense)"); }).join(" | "),
         covers:(l.links||[]).length?txR2(l.links.reduce((s,k)=>s+k.a,0)):null,note:l.note||""}));
       const am={}; yl.forEach(l=>{ const k=l.accountId+"|"+l.date.slice(0,7), o=am[k]||(am[k]={account:accName(l.accountId),month:l.date.slice(0,7),n:0,matched:0,marked:0,open:0,openAmt:0}); o.n++;
         if(l.links&&l.links.length) o.matched++; else if(l.kind||drawOf[l.id]) o.marked++; else { o.open++; o.openAmt=txR2(o.openAmt+Math.abs(l.amount)); } });
@@ -3573,12 +3576,19 @@ function App() {
       if(new Date(sd+"T00:00:00").getTime()>nowMs){ flag("High",x.name,"Sold date "+sd+" is in the future, so this sale isn't counted yet","Fix the date, or leave it out of this year's package."); return; }
       const c=calc(x,false); if(!c) return;
       const costs=c.pp+c.acq+c.drawFeesCounted+c.rehab+c.holding+c.coInt+c.realtor+c.closing;
-      sales.push({project:x.name,closing:purchaseDate(x.id),sold:sd,price:c.salePrice,realtor:c.realtor,sellerClosing:c.closing,pp:c.pp,acq:c.acq,drawFees:c.drawFeesCounted,rehab:c.rehab,interestOwed:c.holding,coInt:c.coInt,total:txR2(costs),gain:txR2(c.salePrice-costs),appProfit:txR2(c.profit),rPct:c.rPct,cPct:c.cPct,costsSrc:c.realtorAct&&c.closingAct?"Settlement statement":c.realtorAct||c.closingAct?"Part statement, part estimate":"Estimate"});
+      sales.push({pid:x.id,project:x.name,closing:purchaseDate(x.id),sold:sd,price:c.salePrice,realtor:c.realtor,sellerClosing:c.closing,pp:c.pp,acq:c.acq,drawFees:c.drawFeesCounted,rehab:c.rehab,interestOwed:c.holding,coInt:c.coInt,total:txR2(costs),gain:txR2(c.salePrice-costs),appProfit:txR2(c.profit),rPct:c.rPct,cPct:c.cPct,costsSrc:c.realtorAct&&c.closingAct?"Settlement statement":c.realtorAct||c.closingAct?"Part statement, part estimate":"Estimate"});
       if(!(c.realtorAct&&c.closingAct)) flag("Medium",x.name,"Selling costs on the Sales tab are estimates ("+(c.realtorAct?"":c.rPct+"% realtor")+(c.realtorAct||c.closingAct?"":" + ")+(c.closingAct?"":c.cPct+"% seller closing")+" of the sold price)","Enter the actual figures from the settlement statement in the Profit card before filing.");
       if(c.realtorAct&&(exps[x.id]||[]).some(e=>/realtor|commission|compass|brokerage/i.test(String(e.description||"")+" "+String(e.vendor||""))))
         flag("Medium",x.name,"The sale uses the actual realtor commission ("+txUsd(c.realtor)+"), but an expense that looks like a commission is also logged","Check it isn't counted twice (once as an expense, once in the sale).");
     });
     sales.sort((a,b)=>a.sold<b.sold?-1:1);
+    // the cash from each sale should be a deposit on a bank statement (matched in Management → Statements)
+    sales.forEach(s=>{ s.deposit=""; if(!stmOn) return;
+      const ls=SM.lines.filter(l=>(l.links||[]).some(k=>k.e==="in:sale:"+s.pid));
+      if(ls.length){ s.deposit="Deposit on statement: "+ls.map(l=>accName(l.accountId)+" "+l.date+" "+txUsd(-l.amount)).join("; "); return; }
+      const m0=s.sold.slice(0,7), covered=SM.lines.some(l=>l.amount<0&&l.date.slice(0,7)>=m0&&l.date<=new Date(new Date(s.sold+"T00:00:00").getTime()+45*864e5).toISOString().slice(0,10));
+      s.deposit=covered?"NOT matched to a bank deposit":"No bank statement uploaded after the sale";
+      flag(covered?"Medium":"Low",s.project,"The sale (sold "+s.sold+") isn't matched to a deposit on a bank statement",covered?"Open Management → Statements → Match, tick the deposit line and the sale. Expect the deposit to be less than the sold price: payoff and closing costs come off first.":"Upload the bank statement for the month the sale closed, then match the deposit to the sale."); });
 
     // ── projects still being held at Dec 31 (costs to date, principal, interest accrued) ──
     const inventory=[], asOfCalc={};
@@ -3719,7 +3729,7 @@ function App() {
     const SA=table("Sales & profit",[{h:"Project",k:"project",w:28},{h:"Purchased",k:"closing",t:"date",w:13},{h:"Sold",k:"sold",t:"date",w:13},{h:"Sold price",k:"price",t:"money",w:15,sum:true},
       {h:"Purchase price",k:"pp",t:"money",w:15,sum:true},{h:"Closing costs, loan fees & interest paid",k:"acq",t:"money",w:18,sum:true,wrap:true},{h:"Draw fees",k:"drawFees",t:"money",w:12,sum:true},{h:"Rehab spent",k:"rehab",t:"money",w:14,sum:true},
       {h:"Interest still owed at sale",k:"interestOwed",t:"money",w:15,sum:true,wrap:true},{h:"Company loan interest",k:"coInt",t:"money",w:14,sum:true,wrap:true},{h:"Realtor commission",k:"realtor",t:"money",w:14,sum:true,wrap:true},{h:"Other selling costs",k:"sellerClosing",t:"money",w:14,sum:true,wrap:true},
-      {h:"Total costs",k:"total",t:"money",w:15,sum:true},{h:"Gain",k:"gain",t:"money",w:15,sum:true},{h:"Selling costs are",k:"costsSrc",w:22,wrap:true}],m.sales,{freezeCols:1});
+      {h:"Total costs",k:"total",t:"money",w:15,sum:true},{h:"Gain",k:"gain",t:"money",w:15,sum:true},{h:"Selling costs are",k:"costsSrc",w:22,wrap:true}].concat(m.stmOn?[{h:"Proceeds deposit",k:"deposit",w:46,wrap:true}]:[]),m.sales,{freezeCols:1});
     sheetNote(SA,"Whole-project view: all costs of the project, including those paid in earlier years. Realtor commission and other selling costs are the actual settlement-statement figures when entered in the Profit card; otherwise they are the percentage estimates (see the last column).");
 
     // ── Projects still held ──
@@ -3896,9 +3906,21 @@ function App() {
 
 
   // what the matcher currently suggests (recomputed whenever lines or expenses change)
+  // money coming in that the app already knows about: funded loan draws and home sales (shown next to the expenses so a bank deposit can be matched to them)
+  const stIncome=()=>{
+    const out=[], r2=v=>Math.round(v*100)/100, pn=id=>{ const p=projects.find(x=>String(x.id)===String(id)); return p?String(p.name||p.id):String(id); };
+    (draws||[]).forEach(d=>{ if(d.status!=="Funded") return; const dt=String(d.fundedDate||d.requestedDate||"").slice(0,10), amt=r2(parseFloat(d.amountFunded)||parseFloat(d.amountRequested)||0); if(!dt||!(amt>0)) return;
+      const L=(loans&&loans[String(d.projectId)])||{}, fee=r2(parseFloat(d.fee)||0);
+      out.push({id:"in:draw:"+d.id,pid:String(d.projectId),name:pn(d.projectId),general:false,date:dt,amount:-amt,vendor:String(L.lender||"Loan"),description:"Draw #"+(d.drawNumber||"")+" funded",category:"Loan draw",kind:"in",alt:fee>0?[-r2(amt-fee)]:[]}); });
+    Object.keys(deals||{}).forEach(pid=>{ const d=deals[pid], sp=parseFloat(d&&d.soldPrice)||0, sd=String(d&&d.soldDate||"").slice(0,10); if(!(sp>0&&sd)) return;
+      out.push({id:"in:sale:"+pid,pid:String(pid),name:pn(pid),general:false,date:sd,amount:-sp,vendor:"Home sale",description:"Sold price (the cash at closing is less payoff and costs)",category:"Home sale",kind:"in",flex:true}); });
+    return out;
+  };
   const stSuggest=()=>{
     if(!stExps) return {match:[],kinds:[]};
-    const pm=stProofMap(), m=ST.match(st.lines.filter(stLineHasWork),stExps,pm), k=ST.autoKinds(st.lines.filter(stLineHasWork),st.accounts);
+    const pm=stProofMap(), m=ST.match(st.lines.filter(stLineHasWork),stExps.concat(stIncome()),pm);
+    const toIncome={}; m.forEach(s=>{ if(s.links.some(k=>String(k.e).indexOf("in:")===0)) toIncome[s.lineId]=1; });   // a Kiavi deposit that matches a draw is not "just a loan line"
+    const k=ST.autoKinds(st.lines.filter(stLineHasWork),st.accounts).filter(x=>!toIncome[x.lineId]);
     const kinded={}; k.forEach(x=>{ kinded[x.lineId]=1; });
     return {match:m.filter(s=>!kinded[s.lineId]),kinds:k};
   };
@@ -3911,7 +3933,7 @@ function App() {
       e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12,flexWrap:"wrap"}},
         e("div",{style:{flex:"1 1 280px"}},
           e("div",{style:{fontWeight:700,color:"var(--t-ink)"}},"🏦 Statements: prove your expenses"),
-          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"Step 1: upload every bank and card statement (CSV or PDF), all transactions, whether they match anything or not. Step 2: match them by ticking a statement line and the expense it paid. Your CPA then sees what is backed up and what is missing.")),
+          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"Step 1: upload every bank and card statement (CSV or PDF), all transactions, whether they match anything or not. Step 2: match them by ticking a statement line and what it paid: an expense, or for money coming in, a Kiavi draw or a home sale. Your CPA then sees what is backed up and what is missing.")),
         e("div",{style:{display:"flex",gap:8,flexWrap:"wrap"}},
           stBtn("⬆ Upload statements",()=>stStartUpload(""),{id:"st-upload"}),
           st.lines.length>0&&stBtn(todo?"Match transactions ("+todo+")":"Match transactions",()=>stOpenReview(todo?"todo":"matched"),{ghost:true,id:"st-review"}))),
@@ -4003,7 +4025,7 @@ function App() {
   const StReviewModal=()=>{
     if(!stOpen) return null;
     const exps=stExps||[], pm=stProofMap(), sg=stSuggest(), sgBy={}; sg.match.forEach(s=>{ sgBy[s.lineId]=s; });
-    const expBy={}; exps.forEach(x=>{ expBy[x.id]=x; });
+    const ins=stIncome(), allX=exps.concat(ins), expBy={}; allX.forEach(x=>{ expBy[x.id]=x; });
     const years=stYears(), yr=stYear||(years[0]||"");
     const inScope=l=>(!stAcct||l.accountId===stAcct)&&(!yr||l.date.slice(0,4)===yr);
     const lines=st.lines.filter(inScope);
@@ -4020,8 +4042,10 @@ function App() {
       e("div",{style:{fontWeight:800,fontSize:14,whiteSpace:"nowrap",color:l.amount<0?"var(--t-green)":"var(--t-ink)"}},l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount)));
     const expLine=x=>stExpLabel(x)+(x?" · "+stNice(x.date)+" · "+fmt(x.amount):"");
     // ── match screen: tick statement lines on the left, the expenses they paid on the right, press Match ──
-    const rem=ST.remainingMap(exps,st.lines), expOpen=x=>Math.abs(rem[x.id])>0.004;
-    const selLines=st.lines.filter(l=>stSelL[l.id]&&stLineHasWork(l)), selExps=exps.filter(x=>stSelE[x.id]&&expOpen(x));
+    const rem=ST.remainingMap(allX,st.lines); ins.forEach(x=>{ rem[x.id]=x.amount; });   // money-in items are always the full amount: a deposit is usually less than the sold price
+    const linkedIn={}; st.lines.forEach(l=>(l.links||[]).forEach(k=>{ linkedIn[k.e]=true; }));
+    const expOpen=x=>x.kind==='in'?true:Math.abs(rem[x.id])>0.004;
+    const selLines=st.lines.filter(l=>stSelL[l.id]&&stLineHasWork(l)), selExps=allX.filter(x=>stSelE[x.id]&&expOpen(x));
     const sumL=Math.round(selLines.reduce((s,l)=>s+l.amount,0)*100)/100, sumE=Math.round(selExps.reduce((s,x)=>s+rem[x.id],0)*100)/100, diffLE=Math.round((sumL-sumE)*100)/100;
     const signsClash=selLines.length>0&&selExps.length>0&&(selLines.some(l=>l.amount<0)||selExps.some(x=>rem[x.id]<0))&&!(selLines.every(l=>l.amount<0)&&selExps.every(x=>rem[x.id]<0));
     const toggleL=id=>setStSelL(m=>{ const n={...m}; if(n[id]) delete n[id]; else n[id]=true; return n; });
@@ -4029,8 +4053,8 @@ function App() {
     const qL=String(stQL||"").trim().toLowerCase(), qE=String(stQE||"").trim().toLowerCase();
     const lineList=todo.filter(l=>!qL||(l.description+" "+stAccName(l.accountId)+" "+l.amount.toFixed(2)+" "+l.date).toLowerCase().indexOf(qL)>=0);
     const ref=selLines[0]||null, refD=ref?ST.dayNum(ref.date):null;
-    let expList=exps.filter(x=>(stEAll||expOpen(x)&&!pm[x.id])&&(!stEProj||x.pid===stEProj)&&(!qE||(x.vendor+" "+x.description+" "+x.name+" "+x.category+" "+x.amount.toFixed(2)+" "+x.date).toLowerCase().indexOf(qE)>=0));
-    expList=expList.slice().sort((a,b)=>{ if(ref){ const ea=Math.abs(rem[a.id]-ref.amount)<0.005?0:1, eb=Math.abs(rem[b.id]-ref.amount)<0.005?0:1; if(ea!==eb) return ea-eb;
+    let expList=allX.filter(x=>(stEShow==='all'||(stEShow==='in'?x.kind==='in':x.kind==='in'?!linkedIn[x.id]:expOpen(x)&&!pm[x.id]))&&(!stEProj||x.pid===stEProj)&&(!qE||(x.vendor+" "+x.description+" "+x.name+" "+x.category+" "+x.amount.toFixed(2)+" "+x.date).toLowerCase().indexOf(qE)>=0));
+    expList=expList.slice().sort((a,b)=>{ if(ref){ const ea=Math.abs(rem[a.id]-ref.amount)<0.005?0:Math.sign(rem[a.id])===Math.sign(ref.amount)?1:2, eb=Math.abs(rem[b.id]-ref.amount)<0.005?0:Math.sign(rem[b.id])===Math.sign(ref.amount)?1:2; if(ea!==eb) return ea-eb;
         const da=Math.abs((ST.dayNum(a.date)||0)-refD), db=Math.abs((ST.dayNum(b.date)||0)-refD); if(da!==db) return da-db; } return a.date<b.date?1:a.date>b.date?-1:0; });
     selExps.forEach(x=>{ if(!expList.some(y=>y.id===x.id)) expList.unshift(x); });   // a ticked expense never vanishes while you search
     const chip=(txt,col)=>e("span",{style:{fontSize:10.5,fontWeight:700,color:col||"var(--t-mute)",border:"1px solid var(--t-line)",borderRadius:99,padding:"1px 7px",whiteSpace:"nowrap"}},txt);
@@ -4052,22 +4076,25 @@ function App() {
           e("div",{style:{fontSize:12.5,color:"var(--t-ink)",fontWeight:600,wordBreak:"break-word"}},(x.vendor||"(no vendor)")+(x.description?" · "+x.description:"")),
           e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(x.date)+" · "+x.name+(x.category?" · "+x.category:"")),
           e("div",{style:{marginTop:3,display:"flex",gap:5,flexWrap:"wrap"}},
-            !open&&chip("✓ on a statement","var(--t-green)"),open&&pm[x.id]&&chip("paid another way"),
-            open&&Math.abs(rem[x.id]-x.amount)>0.004&&chip(fmt(rem[x.id])+" still uncovered","var(--t-amber)"))),
-        e("div",{style:{fontWeight:800,fontSize:13,whiteSpace:"nowrap",color:x.amount<0?"var(--t-green)":"var(--t-ink)"}},fmt(x.amount)));
+            x.kind==='in'&&chip("money in","var(--t-green)"),x.kind==='in'&&linkedIn[x.id]&&chip("✓ deposit on a statement","var(--t-green)"),
+            x.kind!=='in'&&!open&&chip("✓ on a statement","var(--t-green)"),x.kind!=='in'&&open&&pm[x.id]&&chip("paid another way"),
+            x.kind!=='in'&&open&&Math.abs(rem[x.id]-x.amount)>0.004&&chip(fmt(rem[x.id])+" still uncovered","var(--t-amber)"))),
+        e("div",{style:{fontWeight:800,fontSize:13,whiteSpace:"nowrap",color:x.amount<0?"var(--t-green)":"var(--t-ink)"}},x.amount<0?"in "+fmt(-x.amount):fmt(x.amount)));
     };
+    const flexOk=selExps.length>0&&selExps.every(x=>x.flex)&&sumL<0&&sumL>=sumE-0.005, altOk=selLines.length===1&&selExps.length===1&&!!selExps[0].alt&&selExps[0].alt.some(a=>Math.abs(a-sumL)<0.005);
+    const exactish=selLines.length>0&&selExps.length>0&&!signsClash&&(Math.abs(diffLE)<0.005||flexOk||altOk);
     const doMatch=async()=>{
       const a=ST.allocate(selLines,selExps,rem);
       if(!a.items.length){ showToast("Nothing could be matched: check the amounts have the same sign (a credit only matches a refund).","error"); return; }
-      const r=await stCall("linkMany",{items:a.items},x=>"Matched "+x.linked+" statement line"+(x.linked===1?"":"s")+(Math.abs(a.lineLeft)>0.005||Math.abs(a.expLeft)>0.005?" (the totals differed by "+fmt(Math.abs(diffLE))+")":"")+".");
+      const r=await stCall("linkMany",{items:a.items},x=>"Matched "+x.linked+" statement line"+(x.linked===1?"":"s")+(!exactish&&(Math.abs(a.lineLeft)>0.005||Math.abs(a.expLeft)>0.005)?" (the totals differed by "+fmt(Math.abs(diffLE))+")":"")+".");
       if(r){ setStSelL({}); setStSelE({}); }
     };
-    const matchBar=()=>{ const nl=selLines.length, ne=selExps.length, exact=nl>0&&ne>0&&Math.abs(diffLE)<0.005&&!signsClash;
+    const matchBar=()=>{ const nl=selLines.length, ne=selExps.length, exact=exactish;
       return e("div",{"data-testid":"st-bar",style:{position:"sticky",bottom:-18,margin:"10px -18px -18px",padding:"10px 18px",background:"var(--t-card, #fff)",borderTop:"2px solid var(--t-line)",display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",zIndex:2}},
         e("div",{"data-testid":"st-bar-sum",style:{flex:"1 1 260px",fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.5}},
           nl+" statement line"+(nl===1?"":"s")+" "+fmt(sumL)+"  ·  "+ne+" expense"+(ne===1?"":"s")+" "+fmt(sumE),
-          nl>0&&ne>0&&e("div",{style:{fontWeight:700,color:exact?"var(--t-green)":"var(--t-amber)"}},signsClash?"A credit can only be matched to a refund.":exact?"✓ The amounts add up exactly.":"Difference "+fmt(Math.abs(diffLE))+(diffLE>0?" (lines are more)":" (expenses are more)")+". You can still match; the rest stays open."),
-          (nl===0||ne===0)&&e("div",{style:{color:"var(--t-mute)"}},"Tick one or more statement lines on the left and the expense(s) they paid on the right.")),
+          nl>0&&ne>0&&e("div",{style:{fontWeight:700,color:exact?"var(--t-green)":"var(--t-amber)"}},signsClash?"Money out matches an expense and money in matches a draw or sale (or a refund). These don't go together.":exact?(flexOk&&Math.abs(diffLE)>=0.005?"✓ A deposit of "+fmt(-sumL)+" against the "+fmt(-sumE)+" sold price is normal: the loan payoff and closing costs come off first.":altOk&&Math.abs(diffLE)>=0.005?"✓ That is the draw less its fee.":"✓ The amounts add up exactly."):"Difference "+fmt(Math.abs(diffLE))+(diffLE>0?" (lines are more)":" (expenses are more)")+". You can still match; the rest stays open."),
+          (nl===0||ne===0)&&e("div",{style:{color:"var(--t-mute)"}},"Tick one or more statement lines on the left and what they paid on the right: an expense, or for money coming in, the loan draw or home sale.")),
         stBtn(nl>0&&ne>0?(exact?"✓ Match":"Match anyway"):"Match",doMatch,{id:"st-match",dis:!(nl>0&&ne>0)||signsClash}),
         stBtn("＋ Add as expense",()=>{ const l=selLines[0]; setStAdd({line:l,projectId:"",category:"Materials",vendor:stGuessVendor(l.description),description:"",busy:false}); },{ghost:true,id:"st-add-bar",dis:nl!==1||ne>0,title:"Select exactly one statement line that has no expense yet"}),
         e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:11.5,opacity:nl?1:0.4},"aria-label":"Mark the ticked lines as","data-testid":"st-mark-bar",value:"",disabled:stBusy||!nl,onChange:ev=>{ const k=ev.target.value; if(k) stCall("setKind",{ids:selLines.map(l=>l.id),kind:k},"Marked "+nl+" line"+(nl===1?"":"s")+": "+stKindName(k)).then(r=>{ if(r) setStSelL({}); }); }},
@@ -4117,10 +4144,10 @@ function App() {
               lineList.length===0?e("div",{style:{fontSize:13,color:todo.length?"var(--t-mute)":"var(--t-green)",padding:"14px 10px"}},todo.length?"No line matches your search.":st.lines.length?"✓ Every line in this view is matched or marked.":"No statement lines yet. Press Upload."):lineList.slice(0,more("L")).map(lineRow),showMore("L",lineList.length))),
           e("div",{"data-testid":"st-panel-exps",style:{flex:"1 1 400px",minWidth:0,border:"1px solid var(--t-line)",borderRadius:8,overflow:"hidden"}},
             e("div",{style:{padding:"8px 9px",background:"var(--t-inset)",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},
-              e("b",{style:{fontSize:12.5,color:"var(--t-ink)"}},"Your expenses"),
+              e("b",{style:{fontSize:12.5,color:"var(--t-ink)"}},"Expenses & money in"),
               e("input",{style:{...S.input,flex:"1 1 110px",padding:"5px 8px",fontSize:12},"aria-label":"Search expenses","data-testid":"st-search-exps",placeholder:"Vendor, amount, project…",value:stQE,onChange:ev=>setStQE(ev.target.value)}),
               e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:12},"aria-label":"Expense project","data-testid":"st-exp-project",value:stEProj,onChange:ev=>setStEProj(ev.target.value)},e("option",{value:""},"All projects"),...projects.filter(p=>p&&p.id!=null).map(p=>e("option",{key:p.id,value:String(p.id)},p.name||p.id))),
-              e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:12},"aria-label":"Which expenses","data-testid":"st-exp-show",value:stEAll?"all":"need",onChange:ev=>setStEAll(ev.target.value==="all")},e("option",{value:"need"},"Not on a statement yet"),e("option",{value:"all"},"All expenses"))),
+              e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:12},"aria-label":"Which expenses","data-testid":"st-exp-show",value:stEShow,onChange:ev=>setStEShow(ev.target.value)},e("option",{value:"need"},"Not on a statement yet"),e("option",{value:"in"},"Money in: loan draws & home sales"),e("option",{value:"all"},"Everything"))),
             e("div",{style:{maxHeight:"46vh",overflowY:"auto"}},
               !stExps?e("div",{style:{fontSize:12.5,color:"var(--t-mute)",padding:"14px 10px"}},"Reading your expenses…"):expList.length===0?e("div",{style:{fontSize:13,color:"var(--t-mute)",padding:"14px 10px"}},"No expense found. If the money was spent on something not entered yet, tick the statement line and press “Add as expense”."):expList.slice(0,more("E")).map(expPick),showMore("E",expList.length)))),
         matchBar())
