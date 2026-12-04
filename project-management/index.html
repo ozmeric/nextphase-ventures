@@ -2629,7 +2629,20 @@ const ST=(function(){
       out[x.id]={status:full?"proved":ls.length?"partial":pf?"another":"none",applied,lines:ls,proof:pf||null}; });
     return out;
   };
-  return {toYmd,money,csvRows,readCsv,guessSign,applySign,totalsOf,readStatementText,match,candidates,autoKinds,coverage,remainingMap,sim,dayNum,r2};
+  // You picked some statement lines and some expenses and pressed "Match": split the lines over the expenses.
+  // Exact pairs (same amount) are made first, then the rest is filled in date order. Credits only go to refunds (negative expenses).
+  // lines: unlinked lines [{id,date,amount}]; exps: [{id,pid}]; rem: remainingMap. Returns the links to save plus what is left over.
+  const allocate=(lines,exps,rem)=>{
+    const L=lines.slice().sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0), left={}, av={}, links={};
+    exps.forEach(x=>{ left[x.id]=rem[x.id]; }); L.forEach(l=>{ av[l.id]=l.amount; links[l.id]=[]; });
+    const put=(l,x,a)=>{ a=r2(a); if(Math.abs(a)<0.005) return; links[l.id].push({p:x.pid,e:x.id,a}); av[l.id]=r2(av[l.id]-a); left[x.id]=r2(left[x.id]-a); };
+    L.forEach(l=>{ const x=exps.find(q=>Math.abs(left[q.id]-av[l.id])<0.005&&Math.abs(av[l.id])>=0.005); if(x) put(l,x,av[l.id]); });
+    L.forEach(l=>{ exps.forEach(x=>{ if(Math.abs(av[l.id])<0.005) return; const r=left[x.id]; if(Math.abs(r)<0.005||Math.sign(r)!==Math.sign(av[l.id])) return;
+      put(l,x,Math.sign(av[l.id])*Math.min(Math.abs(av[l.id]),Math.abs(r))); }); });
+    const items=L.filter(l=>links[l.id].length).map(l=>({lineId:l.id,links:links[l.id]}));
+    return {items,lineLeft:r2(L.reduce((s,l)=>s+av[l.id],0)),expLeft:r2(exps.reduce((s,x)=>s+left[x.id],0)),unmatchedLines:L.filter(l=>!links[l.id].length).map(l=>l.id)};
+  };
+  return {toYmd,money,csvRows,readCsv,guessSign,applySign,totalsOf,readStatementText,match,candidates,autoKinds,coverage,remainingMap,allocate,sim,dayNum,r2};
 })();
 // ══ ST-LOGIC END ══
 
@@ -2691,7 +2704,7 @@ function App() {
   const [payItems,setPayItems] = useState([]); const [payLog,setPayLog] = useState([]); const [payEdit,setPayEdit] = useState(null); const [payMark,setPayMark] = useState(null); const [payOpen,setPayOpen] = useState({}); const [payBusy,setPayBusy] = useState(false); const [payShowHist,setPayShowHist] = useState(false); const [payShowIdle,setPayShowIdle] = useState(false);   // Management → Payment reminders
   const [rcItems,setRcItems] = useState([]); const [rcLoaded,setRcLoaded] = useState(false); const [rcErr,setRcErr] = useState(""); const [rcBusy,setRcBusy] = useState(false); const [rcEdit,setRcEdit] = useState(null); const [rcEdits,setRcEdits] = useState({}); const [rcShowDone,setRcShowDone] = useState(false);   // Management → Receipts to review
   const [ck,setCk] = useState({template:[],lists:[],items:[]}); const [ckLoaded,setCkLoaded] = useState(false); const [ckErr,setCkErr] = useState(""); const [ckBusy,setCkBusy] = useState(false); const [ckOpen,setCkOpen] = useState({}); const [ckEditMode,setCkEditMode] = useState({}); const [ckIns,setCkIns] = useState(null); const [ckItemEdit,setCkItemEdit] = useState(null); const [ckAdd,setCkAdd] = useState({}); const [ckNew,setCkNew] = useState(null); const [ckTplOpen,setCkTplOpen] = useState(false); const [ckPick,setCkPick] = useState({}); const [ckRename,setCkRename] = useState(null);   // Management → Project checklists
-  const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stPick,setStPick] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null);
+  const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null); const [stSelL,setStSelL] = useState({}); const [stSelE,setStSelE] = useState({}); const [stQL,setStQL] = useState(""); const [stQE,setStQE] = useState(""); const [stEProj,setStEProj] = useState(""); const [stEAll,setStEAll] = useState(false);
   const [dsItems,setDsItems] = useState([]); const [dsLoadedFor,setDsLoadedFor] = useState(null); const [dsErr,setDsErr] = useState(""); const [dsBusy,setDsBusy] = useState(false);   // 🎨 Design Decisions
   const [txYear,setTxYear] = useState(()=>{const d=new Date();return String(d.getMonth()<2?d.getFullYear()-1:d.getFullYear());}); const [txBusy,setTxBusy] = useState(""); const [txDone,setTxDone] = useState(null);   // tax package
   const [vpOpen,setVpOpen] = useState(null); const [vpAdding,setVpAdding] = useState(null); const [vpCat,setVpCat] = useState("Other"); const vpAddingRef = useRef(false);   // vendor picker
@@ -3850,30 +3863,37 @@ function App() {
     if(/\.pdf$/i.test(name)||file.type==="application/pdf") return ST.readStatementText(await stPdfText(file));
     return ST.readCsv(await file.text());
   };
-  const stStartUpload=(accountId)=>setStUp({accountId:accountId||(st.accounts.length===1?st.accounts[0].id:""),name:"",kind:"card",fileName:"",parsed:null,sign:"neg",error:"",busy:false});
-  const stChooseFile=async file=>{
-    if(!file) return;
-    setStUp(u=>({...u,fileName:file.name,parsed:null,error:"",busy:true}));
-    try{
-      const r=await stReadFile(file);
-      if(r.error){ setStUp(u=>({...u,error:r.error,busy:false})); return; }
-      setStUp(u=>{ const acct=st.accounts.find(a=>a.id===u.accountId), had=acct&&st.lines.some(l=>l.accountId===acct.id);
-        return {...u,parsed:r,sign:had?acct.spendSign:ST.guessSign(r.lines,r.mode),busy:false}; });
-    }catch(err){ setStUp(u=>({...u,error:"Couldn't read that file: "+(err&&err.message||err),busy:false})); }
+  const stStartUpload=(accountId)=>setStUp({accountId:accountId||(st.accounts.length===1?st.accounts[0].id:""),name:"",kind:"card",files:[],sign:"neg",error:"",busy:false});
+  // any number of files at once; every one is read and shown, nothing is matched here
+  const stChooseFiles=async fl=>{
+    const arr=Array.from(fl||[]); if(!arr.length) return;
+    setStUp(u=>({...u,busy:true,error:"",reading:arr.length}));
+    const out=[];
+    for(const f of arr){
+      try{ const r=await stReadFile(f); out.push(r.error?{name:f.name,error:r.error}:{name:f.name,parsed:r}); }
+      catch(err){ out.push({name:f.name,error:"Couldn't read that file: "+(err&&err.message||err)}); }
+    }
+    setStUp(u=>{ const had0=(u.files||[]).some(x=>x.parsed), files=(u.files||[]).filter(x=>!out.some(o=>o.name===x.name)).concat(out), good=files.filter(x=>x.parsed);
+      const acct=st.accounts.find(a=>a.id===u.accountId), had=acct&&st.lines.some(l=>l.accountId===acct.id);
+      const sign=had?acct.spendSign:(!had0&&good.length)?ST.guessSign([].concat(...good.map(x=>x.parsed.lines)),good[0].parsed.mode):u.sign;
+      return {...u,files,sign,busy:false,reading:0}; });
   };
   const stImport=async()=>{
-    const u=stUp; if(!u||!u.parsed||u.busy) return;
+    const u=stUp, good=u?(u.files||[]).filter(x=>x.parsed):[]; if(!u||!good.length||u.busy) return;
     let accountId=u.accountId; const acct=st.accounts.find(a=>a.id===accountId);
     setStUp({...u,busy:true});
     try{
       if(!accountId){ const nm=String(u.name||"").trim(); if(!nm){ showToast("Pick the account, or type a name for a new one.","error"); setStUp({...u,busy:false}); return; }
         const r=await stCall("saveAccount",{name:nm,kind:u.kind,spendSign:u.sign}); if(!r){ setStUp({...u,busy:false}); return; } accountId=r.savedId; }
       else if(acct&&acct.spendSign!==u.sign) await stCall("saveAccount",{id:acct.id,name:acct.name,kind:acct.kind,spendSign:u.sign,notes:acct.notes});
-      const lines=ST.applySign(u.parsed.lines,u.sign);
-      const r=await stCall("import",{accountId,label:u.fileName,lines},x=>x.added+" line"+(x.added===1?"":"s")+" added"+(x.duplicates?" · "+x.duplicates+" already there":"")+(x.skipped?" · "+x.skipped+" skipped":""));
-      if(r){ setStUp(null); stOpenReview("todo"); } else setStUp(x=>x&&{...x,busy:false});
+      let added=0,dups=0,skipped=0; const failed=[];
+      for(const f of good){ const r=await stCall("import",{accountId,label:f.name,lines:ST.applySign(f.parsed.lines,u.sign)}); if(r){ added+=r.added; dups+=r.duplicates; skipped+=r.skipped; } else failed.push(f.name); }
+      showToast(added+" line"+(added===1?"":"s")+" added"+(dups?" · "+dups+" already there":"")+(skipped?" · "+skipped+" skipped":"")+(failed.length?" · "+failed.length+" file"+(failed.length===1?"":"s")+" failed":""),failed.length?"error":undefined);
+      if(failed.length) setStUp(x=>x&&{...x,accountId,files:(x.files||[]).filter(f=>failed.indexOf(f.name)>=0),busy:false});
+      else { setStUp(null); stOpenReview("todo"); }
     }catch(err){ showToast("Upload failed: "+err.message,"error"); setStUp(x=>x&&{...x,busy:false}); }
   };
+
 
   // what the matcher currently suggests (recomputed whenever lines or expenses change)
   const stSuggest=()=>{
@@ -3891,12 +3911,12 @@ function App() {
       e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12,flexWrap:"wrap"}},
         e("div",{style:{flex:"1 1 280px"}},
           e("div",{style:{fontWeight:700,color:"var(--t-ink)"}},"🏦 Statements: prove your expenses"),
-          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"Upload each bank and card statement (CSV or PDF). The app matches every line to the expenses you entered, so you and your CPA can see what is backed up and what is missing.")),
+          e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"Step 1: upload every bank and card statement (CSV or PDF), all transactions, whether they match anything or not. Step 2: match them by ticking a statement line and the expense it paid. Your CPA then sees what is backed up and what is missing.")),
         e("div",{style:{display:"flex",gap:8,flexWrap:"wrap"}},
-          stBtn("⬆ Upload a statement",()=>stStartUpload(""),{id:"st-upload"}),
-          st.lines.length>0&&stBtn(todo?"Review matches ("+todo+")":"Review matches",()=>stOpenReview(todo?"todo":"matched"),{ghost:true,id:"st-review"}))),
+          stBtn("⬆ Upload statements",()=>stStartUpload(""),{id:"st-upload"}),
+          st.lines.length>0&&stBtn(todo?"Match transactions ("+todo+")":"Match transactions",()=>stOpenReview(todo?"todo":"matched"),{ghost:true,id:"st-review"}))),
       stErr&&e("div",{style:{marginTop:10,fontSize:12.5,color:"var(--t-red)"}},/Unknown|not defined/i.test(stErr)?"Apps Script doesn't have Statements.gs yet. Add it, then Deploy → Manage deployments → ✏️ Edit → New version.":"Couldn't load statements: "+stErr),
-      !stErr&&stLoaded&&accs.length===0&&e("div",{style:{marginTop:12,fontSize:12.5,color:"var(--t-mute)"}},"No accounts yet. Press “Upload a statement” and name the account (for example “Langley Bank”, “Amex Lowe's”, “Home Depot card”)."),
+      !stErr&&stLoaded&&accs.length===0&&e("div",{style:{marginTop:12,fontSize:12.5,color:"var(--t-mute)"}},"No accounts yet. Press “Upload statements” and name the account (for example “Langley Bank”, “Amex Lowe's”, “Home Depot card”)."),
       accs.length>0&&e("div",{"data-testid":"st-accounts",style:{marginTop:12}},accs.map(a=>{
         const ls=st.lines.filter(l=>l.accountId===a.id), ds=ls.map(l=>l.date).sort(), need=ls.filter(stLineHasWork).length;
         return e("div",{key:a.id,"data-testid":"st-account",style:{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap",borderTop:"1px solid var(--t-line2)",padding:"9px 0"}},
@@ -3909,26 +3929,28 @@ function App() {
 
   const StUploadModal=()=>{
     const u=stUp; if(!u) return null;
-    const acct=st.accounts.find(a=>a.id===u.accountId), p=u.parsed, norm=p?ST.applySign(p.lines,u.sign):[], tot=p?ST.totalsOf(norm):null, ds=p?norm.map(l=>l.date).sort():[];
+    const files=u.files||[], good=files.filter(x=>x.parsed), bad=files.filter(x=>x.error);
+    const allLines=[].concat(...good.map(x=>x.parsed.lines)), norm=ST.applySign(allLines,u.sign), tot=good.length?ST.totalsOf(norm):null, ds=norm.map(l=>l.date).sort();
     const set=o=>setStUp(x=>({...x,...o}));
     return overlay(()=>{ if(!u.busy) setStUp(null); },[
-      e("div",{key:"t","data-testid":"st-up-modal",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:4}},"Upload a statement"),
-      e("div",{key:"s",style:{fontSize:12,color:"var(--t-mute)",marginBottom:12,lineHeight:1.5}},"A CSV or PDF from your bank or card. It is read in your browser; only date, description and amount are saved (never account or card numbers). Uploading the same statement twice is safe."),
+      e("div",{key:"t","data-testid":"st-up-modal",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:4}},"Upload statements"),
+      e("div",{key:"s",style:{fontSize:12,color:"var(--t-mute)",marginBottom:12,lineHeight:1.5}},"Choose one or several CSV or PDF files from one account. Every transaction is saved, matching or not; you match them afterwards. Files are read in your browser; only date, description and amount are saved (never account or card numbers). Uploading the same statement twice is safe."),
       e("div",{key:"a",style:{display:"flex",gap:10,flexWrap:"wrap",marginBottom:10}},
-        fld("Which account?",e("select",{style:S.input,"aria-label":"Account","data-testid":"st-up-account",value:u.accountId,disabled:u.busy,onChange:ev=>{ const a=st.accounts.find(x=>x.id===ev.target.value), had=a&&st.lines.some(l=>l.accountId===a.id); set({accountId:ev.target.value,...(had&&p?{sign:a.spendSign}:{})}); }},
+        fld("Which account?",e("select",{style:S.input,"aria-label":"Account","data-testid":"st-up-account",value:u.accountId,disabled:u.busy,onChange:ev=>{ const a=st.accounts.find(x=>x.id===ev.target.value), had=a&&st.lines.some(l=>l.accountId===a.id); set({accountId:ev.target.value,...(had&&good.length?{sign:a.spendSign}:{})}); }},
           e("option",{value:""},"＋ A new account…"),...st.accounts.map(a=>e("option",{key:a.id,value:a.id},a.name)))),
         !u.accountId&&fld("New account name",e("input",{style:S.input,"aria-label":"New account name","data-testid":"st-up-name",placeholder:"e.g. Amex Lowe's",value:u.name,disabled:u.busy,onChange:ev=>set({name:ev.target.value})})),
         !u.accountId&&fld("Type",e("select",{style:S.input,"aria-label":"Account type",value:u.kind,disabled:u.busy,onChange:ev=>set({kind:ev.target.value})},e("option",{value:"card"},"Credit card"),e("option",{value:"bank"},"Bank account")),0.6)),
-      e("div",{key:"f",style:{marginBottom:10}},e("label",{style:S.label},"Statement file (.csv or .pdf)"),
-        e("input",{type:"file",accept:".csv,.pdf,text/csv,application/pdf","aria-label":"Statement file","data-testid":"st-up-file",disabled:u.busy,onChange:ev=>{ const f=ev.target.files&&ev.target.files[0]; stChooseFile(f); ev.target.value=""; }})),
-      u.busy&&!p&&e("div",{key:"b",style:{fontSize:12.5,color:"var(--t-mute)"}},"Reading "+u.fileName+"…"),
-      u.error&&e("div",{key:"er","data-testid":"st-up-error",style:{fontSize:12.5,color:"var(--t-red)",marginBottom:8}},u.error),
-      p&&e("div",{key:"p","data-testid":"st-up-preview",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.6,marginBottom:10}},
-        e("div",{style:{fontWeight:700}},"Read "+tot.n+" line"+(tot.n===1?"":"s")+" from "+u.fileName+" ("+stNice(ds[0])+" to "+stNice(ds[ds.length-1])+")"),
+      e("div",{key:"f",style:{marginBottom:10}},e("label",{style:S.label},"Statement files (.csv or .pdf): you can pick several"),
+        e("input",{type:"file",multiple:true,accept:".csv,.pdf,text/csv,application/pdf","aria-label":"Statement files","data-testid":"st-up-file",disabled:u.busy,onChange:ev=>{ const fl=ev.target.files; stChooseFiles(fl); ev.target.value=""; }})),
+      u.busy&&!good.length&&e("div",{key:"b",style:{fontSize:12.5,color:"var(--t-mute)"}},"Reading "+(u.reading||"")+" file"+(u.reading===1?"":"s")+"…"),
+      bad.length>0&&e("div",{key:"er","data-testid":"st-up-error",style:{fontSize:12.5,color:"var(--t-red)",marginBottom:8,lineHeight:1.5}},bad.map((x,i)=>e("div",{key:i},x.name+": "+x.error))),
+      good.length>0&&e("div",{key:"p","data-testid":"st-up-preview",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.6,marginBottom:10}},
+        e("div",{style:{fontWeight:700}},"Read "+tot.n+" line"+(tot.n===1?"":"s")+" from "+(good.length===1?good[0].name:good.length+" files")+" ("+stNice(ds[0])+" to "+stNice(ds[ds.length-1])+")"),
+        good.length>1&&good.map((x,i)=>e("div",{key:i,style:{fontSize:11.5,color:"var(--t-mute)"}},"✓ "+x.name+": "+x.parsed.lines.length+" line"+(x.parsed.lines.length===1?"":"s"))),
         e("div",null,"Money spent / paid out: "+fmt(tot.spent)+" · Credits, refunds, payments in: "+fmt(tot.credits)),
-        p.skipped?e("div",{style:{color:"var(--t-amber)"}},p.skipped+" row"+(p.skipped===1?"":"s")+" skipped (no valid date or amount)."):null,
-        p.kind==="generic"?e("div",{style:{color:"var(--t-amber)"}},"This PDF has an unfamiliar layout. Check the lines below against your statement before importing."):null,
-        e("div",{style:{marginTop:8,display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},e("span",null,"In this file, money out / charges are shown as:"),
+        good.some(x=>x.parsed.skipped)?e("div",{style:{color:"var(--t-amber)"}},good.reduce((s,x)=>s+(x.parsed.skipped||0),0)+" row(s) skipped (no valid date or amount)."):null,
+        good.some(x=>x.parsed.kind==="generic")?e("div",{style:{color:"var(--t-amber)"}},"A PDF has an unfamiliar layout. Check the lines below against your statement before importing."):null,
+        e("div",{style:{marginTop:8,display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},e("span",null,"In these files, money out / charges are shown as:"),
           e("button",{style:{...S.btn(u.sign==="neg"?undefined:"ghost"),fontSize:11,padding:"4px 10px"},"data-testid":"st-sign-neg",disabled:u.busy,onClick:()=>set({sign:"neg"})},"negative numbers (−)"),
           e("button",{style:{...S.btn(u.sign==="pos"?undefined:"ghost"),fontSize:11,padding:"4px 10px"},"data-testid":"st-sign-pos",disabled:u.busy,onClick:()=>set({sign:"pos"})},"positive numbers (+)")),
         e("div",{style:{marginTop:8,maxHeight:170,overflowY:"auto",borderTop:"1px solid var(--t-line)"}},norm.slice(0,8).map((l,i)=>e("div",{key:i,style:{display:"flex",justifyContent:"space-between",gap:10,padding:"3px 0",fontSize:11.5}},
@@ -3936,7 +3958,7 @@ function App() {
           norm.length>8&&e("div",{style:{fontSize:11,color:"var(--t-mute)",paddingTop:3}},"… and "+(norm.length-8)+" more"))),
       e("div",{key:"btn",style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:6}},
         e("button",{style:S.btn("ghost"),disabled:u.busy,onClick:()=>setStUp(null)},"Cancel"),
-        e("button",{style:{...S.btn(),opacity:(!p||u.busy)?0.5:1},"data-testid":"st-up-go",disabled:!p||u.busy,onClick:stImport},u.busy&&p?"Importing…":p?"Import "+tot.n+" lines":"Import"))
+        e("button",{style:{...S.btn(),opacity:(!good.length||u.busy)?0.5:1},"data-testid":"st-up-go",disabled:!good.length||u.busy,onClick:stImport},u.busy&&good.length?"Importing…":good.length?"Import "+tot.n+" lines":"Import"))
     ]);
   };
 
@@ -3947,33 +3969,6 @@ function App() {
       e("div",{key:"f",style:{display:"flex",gap:10,flexWrap:"wrap"}},fld("Name",e("input",{style:S.input,"aria-label":"Account name",value:f.name,onChange:ev=>{const v=ev.target.value;setStAcctForm(x=>({...x,name:v}));}}))),
       e("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}},e("button",{style:S.btn("ghost"),onClick:()=>setStAcctForm(null)},"Cancel"),
         e("button",{style:S.btn(),disabled:stBusy,onClick:async()=>{ const a=st.accounts.find(x=>x.id===f.id); const r=await stCall("saveAccount",{id:f.id,name:f.name,kind:a?a.kind:f.kind,spendSign:a?a.spendSign:"neg",notes:a?a.notes:""},"Saved."); if(r) setStAcctForm(null); }},"Save"))
-    ]);
-  };
-
-  const StPickModal=()=>{
-    const pk=stPick; if(!pk||!stExps) return null;
-    const rem=ST.remainingMap(stExps,st.lines), l=pk.line, q=String(pk.q||"").trim().toLowerCase(), ld=ST.dayNum(l.date);
-    let list;
-    if(q){ list=stExps.filter(x=>Math.abs(rem[x.id])>0.004&&((x.vendor+" "+x.description+" "+x.name+" "+x.amount.toFixed(2)+" "+x.date).toLowerCase().indexOf(q)>=0)).sort((a,b)=>Math.abs(ST.dayNum(a.date)-ld)-Math.abs(ST.dayNum(b.date)-ld)).slice(0,30); }
-    else list=ST.candidates(l,stExps,rem,8).map(c=>c.x);
-    const sel=pk.sel, ids=Object.keys(sel), sum=Math.round(ids.reduce((s,id)=>s+(parseFloat(sel[id])||0),0)*100)/100, bad=ids.some(id=>isNaN(parseFloat(sel[id])));
-    const diff=Math.round((l.amount-sum)*100)/100;
-    return overlay(()=>setStPick(null),[
-      e("div",{key:"t","data-testid":"st-pick-modal",style:{fontSize:16,fontWeight:700,color:"var(--t-ink)",marginBottom:4}},"Which expense is this?"),
-      e("div",{key:"l",style:{fontSize:12.5,color:"var(--t-ink4)",marginBottom:10,lineHeight:1.5}},stNice(l.date)+" · "+stAccName(l.accountId)+" · "+l.description+" · ",e("b",null,l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount))),
-      e("input",{key:"q",style:{...S.input,marginBottom:8},"aria-label":"Search expenses","data-testid":"st-pick-search",placeholder:"Search by vendor, project, description or amount…",value:pk.q,onChange:ev=>{const v=ev.target.value;setStPick(x=>({...x,q:v}));}}),
-      e("div",{key:"h",style:{fontSize:11,color:"var(--t-mute)",marginBottom:4}},q?(list.length?"Matching expenses (not yet fully covered by a statement)":"Nothing found."):(list.length?"Closest expenses by amount and date":"No expense with a similar amount. Search above, or use “Add as expense”.")),
-      e("div",{key:"ls",style:{maxHeight:300,overflowY:"auto"}},list.map(x=>{ const on=sel[x.id]!==undefined;
-        return e("div",{key:x.id,"data-testid":"st-pick-row",style:{display:"flex",gap:8,alignItems:"center",borderTop:"1px solid var(--t-line2)",padding:"7px 0",fontSize:12.5}},
-          e("input",{type:"checkbox","aria-label":"Select "+stExpLabel(x),checked:on,onChange:()=>setStPick(p=>{ const s={...p.sel}; if(s[x.id]!==undefined) delete s[x.id]; else s[x.id]=String(rem[x.id]); return {...p,sel:s}; })}),
-          e("div",{style:{flex:1,minWidth:0}},e("div",{style:{color:"var(--t-ink)",fontWeight:600}},stExpLabel(x)),e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(x.date)+" · expense "+fmt(x.amount)+(Math.abs(rem[x.id]-x.amount)>0.004?" · "+fmt(rem[x.id])+" still uncovered":""))),
-          on&&e("input",{style:{...S.input,width:96,padding:"5px 8px"},"aria-label":"Amount covered by this line",value:sel[x.id],onChange:ev=>{const v=ev.target.value;setStPick(p=>({...p,sel:{...p.sel,[x.id]:v}}));}}));
-      })),
-      ids.length>0&&e("div",{key:"sum","data-testid":"st-pick-sum",style:{fontSize:12,marginTop:8,color:Math.abs(diff)<0.005?"var(--t-green)":"var(--t-amber)"}},Math.abs(diff)<0.005?"Adds up to the statement line exactly.":"Selected "+fmt(sum)+" of "+fmt(l.amount)+" ("+(diff>0?fmt(diff)+" left over":fmt(-diff)+" too much")+"). You can still link it."),
-      e("div",{key:"b",style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:12}},e("button",{style:S.btn("ghost"),onClick:()=>setStPick(null)},"Cancel"),
-        e("button",{style:{...S.btn(),opacity:(!ids.length||bad)?0.5:1},"data-testid":"st-pick-link",disabled:!ids.length||bad||stBusy,onClick:async()=>{
-          const links=ids.map(id=>{ const x=stExps.find(y=>y.id===id); return {p:x?x.pid:"",e:id,a:Math.round(parseFloat(sel[id])*100)/100}; });
-          const r=await stCall("link",{lineId:l.id,links:(l.links||[]).concat(links)},"Linked."); if(r) setStPick(null); }},"Link"))
     ]);
   };
 
@@ -4005,7 +4000,6 @@ function App() {
         }},f.busy?"Adding…":"Add expense"))
     ]);
   };
-
   const StReviewModal=()=>{
     if(!stOpen) return null;
     const exps=stExps||[], pm=stProofMap(), sg=stSuggest(), sgBy={}; sg.match.forEach(s=>{ sgBy[s.lineId]=s; });
@@ -4025,18 +4019,60 @@ function App() {
       e("div",{style:{minWidth:0}},e("div",{style:{fontSize:13,color:"var(--t-ink)",fontWeight:600,wordBreak:"break-word"}},l.description),e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(l.date)+" · "+stAccName(l.accountId)+(l.sub?" · "+l.sub:""))),
       e("div",{style:{fontWeight:800,fontSize:14,whiteSpace:"nowrap",color:l.amount<0?"var(--t-green)":"var(--t-ink)"}},l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount)));
     const expLine=x=>stExpLabel(x)+(x?" · "+stNice(x.date)+" · "+fmt(x.amount):"");
-    const todoRow=l=>{ const s=sgBy[l.id], x=s&&s.links.length===1?expBy[s.links[0].e]:null;
-      return e("div",{key:l.id,"data-testid":"st-todo",style:{borderTop:"1px solid var(--t-line2)",padding:"10px 0"}},
-        lineHead(l),
-        s&&e("div",{"data-testid":"st-suggestion",style:{marginTop:6,background:"var(--t-inset)",borderRadius:8,padding:"7px 10px",fontSize:12,color:"var(--t-ink4)"}},
-          e("div",{style:{fontWeight:700,color:s.conf==="high"?"var(--t-green)":"var(--t-amber)"}},(s.conf==="high"?"Looks like this expense":"Possible match, please check")+" ("+s.why+")"),
-          s.links.map(k=>e("div",{key:k.e},expLine(expBy[k.e])+(s.links.length>1?" · covers "+fmt(k.a):""))),
-          e("div",{style:{marginTop:5,display:"flex",gap:6}},stBtn("✓ Match",()=>stCall("link",{lineId:l.id,links:s.links},"Matched."),{id:"st-accept"}))),
-        e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginTop:7,alignItems:"center"}},
-          stBtn("Pick expense…",()=>setStPick({line:l,sel:{},q:""}),{ghost:true,id:"st-pick"}),
-          stBtn("＋ Add as expense",()=>setStAdd({line:l,projectId:"",category:"Materials",vendor:stGuessVendor(l.description),description:"",busy:false}),{ghost:true,id:"st-add"}),
-          e("select",{style:{...S.input,width:"auto",padding:"4px 8px",fontSize:11},"aria-label":"Mark this line as","data-testid":"st-mark",value:"",disabled:stBusy,onChange:ev=>{ const k=ev.target.value; if(k) stCall("setKind",{ids:[l.id],kind:k},"Marked: "+stKindName(k)); }},
-            e("option",{value:""},"Mark as…"),...ST_KINDS.map(([k,n])=>e("option",{key:k,value:k},n)))));
+    // ── match screen: tick statement lines on the left, the expenses they paid on the right, press Match ──
+    const rem=ST.remainingMap(exps,st.lines), expOpen=x=>Math.abs(rem[x.id])>0.004;
+    const selLines=st.lines.filter(l=>stSelL[l.id]&&stLineHasWork(l)), selExps=exps.filter(x=>stSelE[x.id]&&expOpen(x));
+    const sumL=Math.round(selLines.reduce((s,l)=>s+l.amount,0)*100)/100, sumE=Math.round(selExps.reduce((s,x)=>s+rem[x.id],0)*100)/100, diffLE=Math.round((sumL-sumE)*100)/100;
+    const signsClash=selLines.length>0&&selExps.length>0&&(selLines.some(l=>l.amount<0)||selExps.some(x=>rem[x.id]<0))&&!(selLines.every(l=>l.amount<0)&&selExps.every(x=>rem[x.id]<0));
+    const toggleL=id=>setStSelL(m=>{ const n={...m}; if(n[id]) delete n[id]; else n[id]=true; return n; });
+    const toggleE=id=>setStSelE(m=>{ const n={...m}; if(n[id]) delete n[id]; else n[id]=true; return n; });
+    const qL=String(stQL||"").trim().toLowerCase(), qE=String(stQE||"").trim().toLowerCase();
+    const lineList=todo.filter(l=>!qL||(l.description+" "+stAccName(l.accountId)+" "+l.amount.toFixed(2)+" "+l.date).toLowerCase().indexOf(qL)>=0);
+    const ref=selLines[0]||null, refD=ref?ST.dayNum(ref.date):null;
+    let expList=exps.filter(x=>(stEAll||expOpen(x)&&!pm[x.id])&&(!stEProj||x.pid===stEProj)&&(!qE||(x.vendor+" "+x.description+" "+x.name+" "+x.category+" "+x.amount.toFixed(2)+" "+x.date).toLowerCase().indexOf(qE)>=0));
+    expList=expList.slice().sort((a,b)=>{ if(ref){ const ea=Math.abs(rem[a.id]-ref.amount)<0.005?0:1, eb=Math.abs(rem[b.id]-ref.amount)<0.005?0:1; if(ea!==eb) return ea-eb;
+        const da=Math.abs((ST.dayNum(a.date)||0)-refD), db=Math.abs((ST.dayNum(b.date)||0)-refD); if(da!==db) return da-db; } return a.date<b.date?1:a.date>b.date?-1:0; });
+    selExps.forEach(x=>{ if(!expList.some(y=>y.id===x.id)) expList.unshift(x); });   // a ticked expense never vanishes while you search
+    const chip=(txt,col)=>e("span",{style:{fontSize:10.5,fontWeight:700,color:col||"var(--t-mute)",border:"1px solid var(--t-line)",borderRadius:99,padding:"1px 7px",whiteSpace:"nowrap"}},txt);
+    const lineRow=l=>{ const on=!!stSelL[l.id], s=sgBy[l.id], sx=s?s.links.map(k=>expBy[k.e]).filter(Boolean):[];
+      return e("div",{key:l.id,"data-testid":"st-line",onClick:()=>toggleL(l.id),style:{display:"flex",gap:9,alignItems:"flex-start",padding:"8px 9px",borderTop:"1px solid var(--t-line2)",background:on?"var(--t-inset)":"transparent",cursor:"pointer"}},
+        e("input",{type:"checkbox",checked:on,"aria-label":"Select statement line "+l.description,onClick:ev=>ev.stopPropagation(),onChange:()=>toggleL(l.id),style:{marginTop:3}}),
+        e("div",{style:{flex:1,minWidth:0}},
+          e("div",{style:{fontSize:12.5,color:"var(--t-ink)",fontWeight:600,wordBreak:"break-word"}},l.description),
+          e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(l.date)+" · "+stAccName(l.accountId)+(l.sub?" · "+l.sub:"")),
+          sx.length>0&&e("div",{"data-testid":"st-hint",style:{marginTop:4,fontSize:11,color:s.conf==="high"?"var(--t-green)":"var(--t-amber)"}},
+            "💡 "+(s.conf==="high"?"Looks like ":"Maybe ")+sx.map(x=>expLine(x)).join(" + ")+" ",
+            e("button",{style:{...S.btn("ghost"),fontSize:10.5,padding:"2px 8px",marginLeft:4},"data-testid":"st-select-both",onClick:ev=>{ ev.stopPropagation(); setStSelL(m=>({...m,[l.id]:true})); setStSelE(m=>{ const n={...m}; s.links.forEach(k=>{ n[k.e]=true; }); return n; }); }},"Tick both"))),
+        e("div",{style:{fontWeight:800,fontSize:13,whiteSpace:"nowrap",color:l.amount<0?"var(--t-green)":"var(--t-ink)"}},l.amount<0?"credit "+fmt(-l.amount):fmt(l.amount)));
+    };
+    const expPick=x=>{ const on=!!stSelE[x.id], c=cov[x.id]||{status:"none"}, open=expOpen(x);
+      return e("div",{key:x.id,"data-testid":"st-exp-row",onClick:()=>{ if(open) toggleE(x.id); },style:{display:"flex",gap:9,alignItems:"flex-start",padding:"8px 9px",borderTop:"1px solid var(--t-line2)",background:on?"var(--t-inset)":"transparent",cursor:open?"pointer":"default",opacity:open?1:0.6}},
+        e("input",{type:"checkbox",checked:on,disabled:!open,"aria-label":"Select expense "+stExpLabel(x),onClick:ev=>ev.stopPropagation(),onChange:()=>toggleE(x.id),style:{marginTop:3}}),
+        e("div",{style:{flex:1,minWidth:0}},
+          e("div",{style:{fontSize:12.5,color:"var(--t-ink)",fontWeight:600,wordBreak:"break-word"}},(x.vendor||"(no vendor)")+(x.description?" · "+x.description:"")),
+          e("div",{style:{fontSize:11,color:"var(--t-mute)"}},stNice(x.date)+" · "+x.name+(x.category?" · "+x.category:"")),
+          e("div",{style:{marginTop:3,display:"flex",gap:5,flexWrap:"wrap"}},
+            !open&&chip("✓ on a statement","var(--t-green)"),open&&pm[x.id]&&chip("paid another way"),
+            open&&Math.abs(rem[x.id]-x.amount)>0.004&&chip(fmt(rem[x.id])+" still uncovered","var(--t-amber)"))),
+        e("div",{style:{fontWeight:800,fontSize:13,whiteSpace:"nowrap",color:x.amount<0?"var(--t-green)":"var(--t-ink)"}},fmt(x.amount)));
+    };
+    const doMatch=async()=>{
+      const a=ST.allocate(selLines,selExps,rem);
+      if(!a.items.length){ showToast("Nothing could be matched: check the amounts have the same sign (a credit only matches a refund).","error"); return; }
+      const r=await stCall("linkMany",{items:a.items},x=>"Matched "+x.linked+" statement line"+(x.linked===1?"":"s")+(Math.abs(a.lineLeft)>0.005||Math.abs(a.expLeft)>0.005?" (the totals differed by "+fmt(Math.abs(diffLE))+")":"")+".");
+      if(r){ setStSelL({}); setStSelE({}); }
+    };
+    const matchBar=()=>{ const nl=selLines.length, ne=selExps.length, exact=nl>0&&ne>0&&Math.abs(diffLE)<0.005&&!signsClash;
+      return e("div",{"data-testid":"st-bar",style:{position:"sticky",bottom:-18,margin:"10px -18px -18px",padding:"10px 18px",background:"var(--t-card, #fff)",borderTop:"2px solid var(--t-line)",display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",zIndex:2}},
+        e("div",{"data-testid":"st-bar-sum",style:{flex:"1 1 260px",fontSize:12.5,color:"var(--t-ink4)",lineHeight:1.5}},
+          nl+" statement line"+(nl===1?"":"s")+" "+fmt(sumL)+"  ·  "+ne+" expense"+(ne===1?"":"s")+" "+fmt(sumE),
+          nl>0&&ne>0&&e("div",{style:{fontWeight:700,color:exact?"var(--t-green)":"var(--t-amber)"}},signsClash?"A credit can only be matched to a refund.":exact?"✓ The amounts add up exactly.":"Difference "+fmt(Math.abs(diffLE))+(diffLE>0?" (lines are more)":" (expenses are more)")+". You can still match; the rest stays open."),
+          (nl===0||ne===0)&&e("div",{style:{color:"var(--t-mute)"}},"Tick one or more statement lines on the left and the expense(s) they paid on the right.")),
+        stBtn(nl>0&&ne>0?(exact?"✓ Match":"Match anyway"):"Match",doMatch,{id:"st-match",dis:!(nl>0&&ne>0)||signsClash}),
+        stBtn("＋ Add as expense",()=>{ const l=selLines[0]; setStAdd({line:l,projectId:"",category:"Materials",vendor:stGuessVendor(l.description),description:"",busy:false}); },{ghost:true,id:"st-add-bar",dis:nl!==1||ne>0,title:"Select exactly one statement line that has no expense yet"}),
+        e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:11.5,opacity:nl?1:0.4},"aria-label":"Mark the ticked lines as","data-testid":"st-mark-bar",value:"",disabled:stBusy||!nl,onChange:ev=>{ const k=ev.target.value; if(k) stCall("setKind",{ids:selLines.map(l=>l.id),kind:k},"Marked "+nl+" line"+(nl===1?"":"s")+": "+stKindName(k)).then(r=>{ if(r) setStSelL({}); }); }},
+          e("option",{value:""},"Mark lines as…"),...ST_KINDS.map(([k,n])=>e("option",{key:k,value:k},n))),
+        stBtn("Clear",()=>{ setStSelL({}); setStSelE({}); },{ghost:true,id:"st-clear",dis:!nl&&!ne}));
     };
     const doneRow=l=>e("div",{key:l.id,"data-testid":"st-done",style:{borderTop:"1px solid var(--t-line2)",padding:"10px 0"}},lineHead(l),
       e("div",{style:{marginTop:5,paddingLeft:10,borderLeft:"3px solid var(--t-green)"}},l.links.map(k=>e("div",{key:k.e},expLine(expBy[k.e]||null)+(l.links.length>1||(expBy[k.e]&&Math.abs(expBy[k.e].amount-k.a)>0.004)?" · covers "+fmt(k.a):"")))),
@@ -4062,6 +4098,7 @@ function App() {
           c.status==="another"&&stBtn("Edit",()=>setStProofForm({id:x.id,status:pf.status,note:pf.note||""}),{ghost:true})));
     };
     const needList=need.concat(another).sort((a,b)=>a.date<b.date?-1:1);
+    const allLinesOn=lineList.length>0&&lineList.slice(0,more("L")).every(l=>stSelL[l.id]);
     const body=stTab==="todo"?e("div",null,
         hi.length>0&&e("div",{"data-testid":"st-confirm-banner",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",marginBottom:8,fontSize:12.5,color:"var(--t-ink4)",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}},
           e("span",null,"✓ "+hi.length+" obvious match"+(hi.length===1?"":"es")+" found (same amount, close dates, only one possibility)."),
@@ -4069,8 +4106,24 @@ function App() {
         kindsHere.length>0&&e("div",{"data-testid":"st-kinds-banner",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 12px",marginBottom:8,fontSize:12.5,color:"var(--t-ink4)",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}},
           e("span",null,kindsHere.length+" line"+(kindsHere.length===1?" looks":"s look")+" like a transfer, card payment, loan or interest, not a project cost."),
           stBtn("Mark them",async()=>{ const g={}; kindsHere.forEach(k=>{ const key=k.kind+"|"+k.note; (g[key]=g[key]||{kind:k.kind,note:k.note,ids:[]}).ids.push(k.lineId); }); let n=0; for(const key of Object.keys(g)){ const r=await stCall("setKind",{ids:g[key].ids,kind:g[key].kind,note:g[key].note}); if(r) n+=r.changed||0; } showToast("Marked "+n+" lines."); },{id:"st-mark-all"})),
-        !stExps&&e("div",{style:{fontSize:12.5,color:"var(--t-mute)",padding:"8px 0"}},"Reading your expenses to find matches…"),
-        todo.length===0?e("div",{style:{fontSize:13,color:"var(--t-green)",padding:"14px 0"}},"✓ Every line in this view is matched or marked."):todo.slice(0,more("todo")).map(todoRow),showMore("todo",todo.length))
+        !stExps&&e("div",{style:{fontSize:12.5,color:"var(--t-mute)",padding:"8px 0"}},"Reading your expenses…"),
+        e("div",{style:{display:"flex",gap:12,flexWrap:"wrap",alignItems:"flex-start"}},
+          e("div",{"data-testid":"st-panel-lines",style:{flex:"1 1 400px",minWidth:0,border:"1px solid var(--t-line)",borderRadius:8,overflow:"hidden"}},
+            e("div",{style:{padding:"8px 9px",background:"var(--t-inset)",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},
+              e("input",{type:"checkbox",checked:allLinesOn,disabled:!lineList.length,"aria-label":"Tick all statement lines shown","data-testid":"st-line-all",onChange:()=>{ const shown=lineList.slice(0,more("L")); setStSelL(m=>{ const n={...m}; if(allLinesOn) shown.forEach(l=>{ delete n[l.id]; }); else shown.forEach(l=>{ n[l.id]=true; }); return n; }); }}),
+              e("b",{style:{fontSize:12.5,color:"var(--t-ink)"}},"Statement lines to match ("+todo.length+")"),
+              e("input",{style:{...S.input,flex:"1 1 130px",padding:"5px 8px",fontSize:12},"aria-label":"Search statement lines","data-testid":"st-search-lines",placeholder:"Search lines…",value:stQL,onChange:ev=>setStQL(ev.target.value)})),
+            e("div",{style:{maxHeight:"46vh",overflowY:"auto"}},
+              lineList.length===0?e("div",{style:{fontSize:13,color:todo.length?"var(--t-mute)":"var(--t-green)",padding:"14px 10px"}},todo.length?"No line matches your search.":st.lines.length?"✓ Every line in this view is matched or marked.":"No statement lines yet. Press Upload."):lineList.slice(0,more("L")).map(lineRow),showMore("L",lineList.length))),
+          e("div",{"data-testid":"st-panel-exps",style:{flex:"1 1 400px",minWidth:0,border:"1px solid var(--t-line)",borderRadius:8,overflow:"hidden"}},
+            e("div",{style:{padding:"8px 9px",background:"var(--t-inset)",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},
+              e("b",{style:{fontSize:12.5,color:"var(--t-ink)"}},"Your expenses"),
+              e("input",{style:{...S.input,flex:"1 1 110px",padding:"5px 8px",fontSize:12},"aria-label":"Search expenses","data-testid":"st-search-exps",placeholder:"Vendor, amount, project…",value:stQE,onChange:ev=>setStQE(ev.target.value)}),
+              e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:12},"aria-label":"Expense project","data-testid":"st-exp-project",value:stEProj,onChange:ev=>setStEProj(ev.target.value)},e("option",{value:""},"All projects"),...projects.filter(p=>p&&p.id!=null).map(p=>e("option",{key:p.id,value:String(p.id)},p.name||p.id))),
+              e("select",{style:{...S.input,width:"auto",padding:"5px 8px",fontSize:12},"aria-label":"Which expenses","data-testid":"st-exp-show",value:stEAll?"all":"need",onChange:ev=>setStEAll(ev.target.value==="all")},e("option",{value:"need"},"Not on a statement yet"),e("option",{value:"all"},"All expenses"))),
+            e("div",{style:{maxHeight:"46vh",overflowY:"auto"}},
+              !stExps?e("div",{style:{fontSize:12.5,color:"var(--t-mute)",padding:"14px 10px"}},"Reading your expenses…"):expList.length===0?e("div",{style:{fontSize:13,color:"var(--t-mute)",padding:"14px 10px"}},"No expense found. If the money was spent on something not entered yet, tick the statement line and press “Add as expense”."):expList.slice(0,more("E")).map(expPick),showMore("E",expList.length)))),
+        matchBar())
       :stTab==="matched"?e("div",null,done.length===0?e("div",{style:{fontSize:13,color:"var(--t-mute)",padding:"14px 0"}},"Nothing matched yet."):done.slice(0,more("matched")).map(doneRow),showMore("matched",done.length))
       :stTab==="other"?e("div",null,other.length===0?e("div",{style:{fontSize:13,color:"var(--t-mute)",padding:"14px 0"}},"No transfers or other lines marked yet."):other.slice(0,more("other")).map(otherRow),showMore("other",other.length))
       :e("div",null,
@@ -4079,7 +4132,7 @@ function App() {
           another.length?another.length+" marked paid another way ("+fmt(sum(another))+"). ":"",need.length+" still need a statement ("+fmt(sum(need))+")."),
         !stExps?e("div",{style:{fontSize:12.5,color:"var(--t-mute)"}},"Reading your expenses…"):needList.length===0?e("div",{style:{fontSize:13,color:"var(--t-green)",padding:"14px 0"}},"✓ Every expense in "+(yr||"this view")+" is backed by a statement."):needList.slice(0,more("exp")).map(expRow),showMore("exp",needList.length));
     return e("div",{style:{position:"fixed",inset:0,background:"#000c",display:"flex",alignItems:"center",justifyContent:"center",zIndex:50,padding:12},onMouseDown:ev=>{ if(ev.target===ev.currentTarget) setStOpen(false); }},
-      e("div",{"data-testid":"st-review-modal",style:{...S.card,width:"100%",maxWidth:900,maxHeight:"calc(100vh - 24px)",overflowY:"auto",padding:18}},
+      e("div",{"data-testid":"st-review-modal",style:{...S.card,width:"100%",maxWidth:1100,maxHeight:"calc(100vh - 24px)",overflowY:"auto",padding:18}},
         e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}},
           e("div",{style:{fontSize:17,fontWeight:700,color:"var(--t-ink)"}},"🏦 Statements"),
           e("div",{style:{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}},
@@ -4088,7 +4141,7 @@ function App() {
             stBtn("⬆ Upload",()=>stStartUpload(stAcct),{ghost:true}),
             stBtn("↻",()=>{ setStExps(null); stLoadExps(); },{ghost:true,title:"Re-read the expenses"}),
             e("button",{style:S.btn("ghost"),"aria-label":"Close","data-testid":"st-close",onClick:()=>setStOpen(false)},"✕"))),
-        e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}},tabBtn("todo","To match",todo.length),tabBtn("matched","Matched",done.length),tabBtn("other","Transfers & other",other.length),tabBtn("exp","Expenses without proof",needList.length)),
+        e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}},tabBtn("todo","Match",todo.length),tabBtn("matched","Matched",done.length),tabBtn("other","Transfers & other",other.length),tabBtn("exp","Expenses without proof",needList.length)),
         body));
   };
   // ══ end statements ══
@@ -7409,7 +7462,6 @@ function App() {
     CkTemplateModal(),
     StReviewModal(),
     StUploadModal(),
-    StPickModal(),
     StAddModal(),
     StAcctModal(),
     delConfirm&&e("div",{style:{position:"fixed",inset:0,background:"#000c",display:"flex",alignItems:"center",justifyContent:"center",zIndex:50,padding:16}},
