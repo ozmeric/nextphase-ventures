@@ -2705,6 +2705,7 @@ function App() {
   const [rcItems,setRcItems] = useState([]); const [rcLoaded,setRcLoaded] = useState(false); const [rcErr,setRcErr] = useState(""); const [rcBusy,setRcBusy] = useState(false); const [rcEdit,setRcEdit] = useState(null); const [rcEdits,setRcEdits] = useState({}); const [rcShowDone,setRcShowDone] = useState(false);   // Management → Receipts to review
   const [ck,setCk] = useState({template:[],lists:[],items:[]}); const [ckLoaded,setCkLoaded] = useState(false); const [ckErr,setCkErr] = useState(""); const [ckBusy,setCkBusy] = useState(false); const [ckOpen,setCkOpen] = useState({}); const [ckEditMode,setCkEditMode] = useState({}); const [ckIns,setCkIns] = useState(null); const [ckItemEdit,setCkItemEdit] = useState(null); const [ckAdd,setCkAdd] = useState({}); const [ckNew,setCkNew] = useState(null); const [ckTplOpen,setCkTplOpen] = useState(false); const [ckPick,setCkPick] = useState({}); const [ckRename,setCkRename] = useState(null);   // Management → Project checklists
   const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null); const [stSelL,setStSelL] = useState({}); const [stSelE,setStSelE] = useState({}); const [stQL,setStQL] = useState(""); const [stQE,setStQE] = useState(""); const [stEProj,setStEProj] = useState(""); const [stEShow,setStEShow] = useState("need");
+  useEffect(()=>{ if(!stOpen) return; const f=()=>{ if(document.visibilityState==="visible") stLoadExps(); }; document.addEventListener("visibilitychange",f); return ()=>document.removeEventListener("visibilitychange",f); },[stOpen]);   // coming back to the app refreshes the expense list
   const [dsItems,setDsItems] = useState([]); const [dsLoadedFor,setDsLoadedFor] = useState(null); const [dsErr,setDsErr] = useState(""); const [dsBusy,setDsBusy] = useState(false);   // 🎨 Design Decisions
   const [txYear,setTxYear] = useState(()=>{const d=new Date();return String(d.getMonth()<2?d.getFullYear()-1:d.getFullYear());}); const [txBusy,setTxBusy] = useState(""); const [txDone,setTxDone] = useState(null);   // tax package
   const [vpOpen,setVpOpen] = useState(null); const [vpAdding,setVpAdding] = useState(null); const [vpCat,setVpCat] = useState("Other"); const vpAddingRef = useRef(false);   // vendor picker
@@ -3841,17 +3842,18 @@ function App() {
     catch(err){ showToast(/Unknown action|not defined|Statements/i.test(err.message)&&!/already|still|isn't|Give|Pick|no lines|limit/.test(err.message)?"Apps Script doesn't have Statements.gs yet. Add it, then Deploy → Manage deployments → ✏️ Edit → New version.":err.message,"error"); return null; }
     finally{ setStBusy(false); }
   };
-  const stLoadExps=async()=>{
+  const stLoadExps=async(manual)=>{
     if(stExpBusy) return; setStExpBusy(true);
     try{
       const list=projects.filter(p=>p&&p.id!=null), all=[];
       for(let i=0;i<list.length;i+=4) await Promise.all(list.slice(i,i+4).map(async p=>{ const r=await api("getExpenses",{projectId:p.id},2);
         (r.expenses||[]).forEach(x=>all.push({id:String(x.id),pid:String(p.id),name:String(p.name||p.id),general:/no budget/i.test(String(p.description||"")),date:String(x.date||"").slice(0,10),amount:Math.round((+x.amount||0)*100)/100,vendor:String(x.vendor||""),description:String(x.description||""),category:String(x.category||"")})); }));
-      setStExps(all);
+      const before=stExps?stExps.length:0; setStExps(all);
+      if(manual) showToast("Expenses refreshed: "+all.length+" loaded"+(stExps&&all.length>before?" ("+(all.length-before)+" new)":"")+".");
     }catch(err){ showToast("Couldn't read the expenses: "+err.message,"error"); }
     finally{ setStExpBusy(false); }
   };
-  const stOpenReview=(tab)=>{ setStTab(tab||"todo"); setStOpen(true); if(!stExps) stLoadExps(); };
+  const stOpenReview=(tab)=>{ setStTab(tab||"todo"); setStOpen(true); stLoadExps(); };   // always re-read: expenses may have been added or changed since the last time
   const stYears=()=>{ const ys={}; st.lines.forEach(l=>{ ys[l.date.slice(0,4)]=1; }); return Object.keys(ys).sort().reverse(); };
   const stProofMap=()=>{ const m={}; st.proofs.forEach(p=>{ m[p.expenseId]=p; }); return m; };
   const stLineHasWork=l=>!l.kind&&!(l.links&&l.links.length);
@@ -4166,7 +4168,7 @@ function App() {
             e("select",{style:{...S.input,width:"auto",padding:"6px 8px",fontSize:12},"aria-label":"Account filter","data-testid":"st-filter-account",value:stAcct,onChange:ev=>setStAcct(ev.target.value)},e("option",{value:""},"All accounts"),...st.accounts.map(a=>e("option",{key:a.id,value:a.id},a.name))),
             e("select",{style:{...S.input,width:"auto",padding:"6px 8px",fontSize:12},"aria-label":"Year","data-testid":"st-filter-year",value:yr,onChange:ev=>setStYear(ev.target.value)},...years.map(y=>e("option",{key:y,value:y},y))),
             stBtn("⬆ Upload",()=>stStartUpload(stAcct),{ghost:true}),
-            stBtn("↻",()=>{ setStExps(null); stLoadExps(); },{ghost:true,title:"Re-read the expenses"}),
+            stBtn(stExpBusy?"Reading expenses…":"↻ Refresh expenses",()=>stLoadExps(true),{ghost:true,id:"st-refresh",title:"Re-read all expenses from every project (use after adding or editing expenses)",dis:stExpBusy}),
             e("button",{style:S.btn("ghost"),"aria-label":"Close","data-testid":"st-close",onClick:()=>setStOpen(false)},"✕"))),
         e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}},tabBtn("todo","Match",todo.length),tabBtn("matched","Matched",done.length),tabBtn("other","Transfers & other",other.length),tabBtn("exp","Expenses without proof",needList.length)),
         body));
