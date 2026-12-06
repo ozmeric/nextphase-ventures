@@ -2705,6 +2705,7 @@ function App() {
   const [rcItems,setRcItems] = useState([]); const [rcLoaded,setRcLoaded] = useState(false); const [rcErr,setRcErr] = useState(""); const [rcBusy,setRcBusy] = useState(false); const [rcEdit,setRcEdit] = useState(null); const [rcEdits,setRcEdits] = useState({}); const [rcShowDone,setRcShowDone] = useState(false);   // Management → Receipts to review
   const [ck,setCk] = useState({template:[],lists:[],items:[]}); const [ckLoaded,setCkLoaded] = useState(false); const [ckErr,setCkErr] = useState(""); const [ckBusy,setCkBusy] = useState(false); const [ckOpen,setCkOpen] = useState({}); const [ckEditMode,setCkEditMode] = useState({}); const [ckIns,setCkIns] = useState(null); const [ckItemEdit,setCkItemEdit] = useState(null); const [ckAdd,setCkAdd] = useState({}); const [ckNew,setCkNew] = useState(null); const [ckTplOpen,setCkTplOpen] = useState(false); const [ckPick,setCkPick] = useState({}); const [ckRename,setCkRename] = useState(null);   // Management → Project checklists
   const [st,setSt] = useState({accounts:[],lines:[],proofs:[]}); const [stLoaded,setStLoaded] = useState(false); const [stErr,setStErr] = useState(""); const [stBusy,setStBusy] = useState(false); const [stOpen,setStOpen] = useState(false); const [stTab,setStTab] = useState("todo"); const [stAcct,setStAcct] = useState(""); const [stYear,setStYear] = useState(""); const [stExps,setStExps] = useState(null); const [stExpBusy,setStExpBusy] = useState(false); const [stUp,setStUp] = useState(null); const [stAcctForm,setStAcctForm] = useState(null); const [stAdd,setStAdd] = useState(null); const [stMore,setStMore] = useState({}); const [stProofForm,setStProofForm] = useState(null); const [stSelL,setStSelL] = useState({}); const [stSelE,setStSelE] = useState({}); const [stQL,setStQL] = useState(""); const [stQE,setStQE] = useState(""); const [stEProj,setStEProj] = useState(""); const [stEShow,setStEShow] = useState("need");
+  const [axOpen,setAxOpen] = useState(false); const [axAll,setAxAll] = useState(null); const [axBusy,setAxBusy] = useState(false); const [axQ,setAxQ] = useState(""); const [axP,setAxP] = useState(""); const [axCat,setAxCat] = useState(""); const [axV,setAxV] = useState(""); const [axFrom,setAxFrom] = useState(""); const [axTo,setAxTo] = useState(""); const [axSel,setAxSel] = useState({}); const [axMore,setAxMore] = useState(100); const [axLast,setAxLast] = useState(null); const [axConfirm,setAxConfirm] = useState(null);
   useEffect(()=>{ if(!stOpen) return; const f=()=>{ if(document.visibilityState==="visible") stLoadExps(); }; document.addEventListener("visibilitychange",f); return ()=>document.removeEventListener("visibilitychange",f); },[stOpen]);   // coming back to the app refreshes the expense list
   const [dsItems,setDsItems] = useState([]); const [dsLoadedFor,setDsLoadedFor] = useState(null); const [dsErr,setDsErr] = useState(""); const [dsBusy,setDsBusy] = useState(false);   // 🎨 Design Decisions
   const [txYear,setTxYear] = useState(()=>{const d=new Date();return String(d.getMonth()<2?d.getFullYear()-1:d.getFullYear());}); const [txBusy,setTxBusy] = useState(""); const [txDone,setTxDone] = useState(null);   // tax package
@@ -3178,7 +3179,7 @@ function App() {
   const expMeta=ex=>{ const amt=parseFloat(ex.amount)||0, back=amt>0?returnedFor(ex.id):0, orig=amt<0?expenses.find(x=>String(x.id)===retTag(ex)):null, nt=cleanNotes(ex.notes);
     return [amt<0&&e("div",{key:"r",style:{fontSize:11,color:"var(--t-green)",marginTop:2,fontWeight:700}},"↩ Return"+(orig?" of "+orig.description+" ("+fmtDate(orig.date)+")":"")),
       back>0&&e("div",{key:"b",style:{fontSize:11,color:"var(--t-green)",marginTop:2}},"↩ "+fmt(back)+" returned · net "+fmt(amt-back)),
-      nt&&e("div",{key:"n",style:{fontSize:11,color:"var(--t-mute)",marginTop:2}},nt)]; };
+      nt&&e("div",{key:"n",style:{fontSize:11,color:"var(--t-mute)",marginTop:2,overflowWrap:"anywhere"}},nt)]; };   // overflowWrap: one very long link must never push the amount off the screen
 
   const openAddTask=(task=null)=>{
     setForm(task?{...task}:{status:"To Do",assignee:ASSIGNEES[0],dueDate:"",notes:"",category:TASK_CATEGORIES[0],priority:"Med"});
@@ -3828,6 +3829,131 @@ function App() {
         e("div",{style:{color:txDone.flags?"var(--t-amber)":"var(--t-green)"}},txDone.flags?txDone.flags+" thing"+(txDone.flags===1?"":"s")+" to review: open the \"To review\" tab before you send it.":"Nothing flagged.")));
   };
   // ══ end tax package ══
+
+  // ══ Management → 🧾 All expenses (every project, change an expense's project) ══
+  // Moving is done by Code.gs "moveExpenses": copy → check → log in the "Expense Moves" tab → only then remove the old row.
+  const axRet=x=>((String(x&&x.notes||"").match(/\[ret:([^\]]+)\]/)||[])[1]||"");
+  const axClean=n=>String(n||"").replace(/\s*\[ret:[^\]]*\]/g,"").trim();
+  const axLoad=async()=>{
+    if(axBusy) return; setAxBusy(true);
+    try{
+      const list=(projects||[]).filter(p=>p&&p.id!=null), all=[];
+      for(let i=0;i<list.length;i+=4) await Promise.all(list.slice(i,i+4).map(async p=>{ const r=await api("getExpenses",{projectId:p.id},2);
+        (r.expenses||[]).forEach(x=>all.push({key:String(p.id)+"|"+String(x.id),pid:String(p.id),pname:String(p.name||p.id),id:String(x.id),date:String(x.date||"").slice(0,10),amount:Math.round((+x.amount||0)*100)/100,vendor:String(x.vendor||""),description:String(x.description||""),category:String(x.category||""),notes:String(x.notes||"")})); }));
+      setAxAll(all);
+    }catch(err){ showToast("Couldn't read the expenses: "+err.message,"error"); }
+    finally{ setAxBusy(false); }
+  };
+  const axOpenWin=()=>{ setAxOpen(true); setAxSel({}); setAxLast(null); axLoad(); };
+  // a purchase and its returns always travel together (a return alone can't be split from its purchase)
+  const axGroup=x=>{ const rows=(axAll||[]).filter(r=>r.pid===x.pid), t=axRet(x), root=(t&&rows.some(r=>r.id===t))?t:x.id; return rows.filter(r=>r.id===root||axRet(r)===root); };
+  const axAsk=(picked,toPid)=>{
+    if(!toPid) return;
+    const seen={}, rows=[]; picked.forEach(x=>axGroup(x).forEach(r=>{ if(!seen[r.key]){ seen[r.key]=1; rows.push(r); } }));
+    const mv=rows.filter(r=>r.pid!==toPid); if(!mv.length) return;
+    if(mv.some(r=>r.id.indexOf("drawfee-")===0)){ showToast("A loan draw fee stays with its loan's project.","error"); return; }
+    setAxConfirm({rows:mv,toPid,picked:picked.length});
+  };
+  const axDoMove=async()=>{
+    const c=axConfirm; if(!c||axBusy) return; setAxBusy(true);
+    try{
+      const r=await api("moveExpenses",{toProjectId:c.toPid,items:c.rows.map(x=>({fromProjectId:x.pid,id:x.id}))},0);
+      const to=(projects.find(p=>String(p.id)===c.toPid)||{}).name||c.toPid;
+      showToast("Moved "+r.count+" expense"+(r.count===1?"":"s")+" to "+to+(r.notes&&r.notes.length?" (a side note: "+r.notes.join("; ")+")":"")+".");
+      setAxLast({moved:r.moved,to,toPid:c.toPid}); setAxConfirm(null); setAxSel({}); setReloadTick(t=>t+1);
+    }catch(err){ showToast(err.message,"error"); setAxConfirm(null); }
+    finally{ setAxBusy(false); }
+    axLoad();
+  };
+  const axUndo=async()=>{
+    const l=axLast; if(!l||axBusy) return; setAxBusy(true);
+    try{
+      const byFrom={}; l.moved.forEach(m=>{ (byFrom[m.fromProjectId]=byFrom[m.fromProjectId]||[]).push(m.id); });
+      for(const from of Object.keys(byFrom)) await api("moveExpenses",{toProjectId:from,items:byFrom[from].map(id=>({fromProjectId:l.toPid,id}))},0);
+      showToast("Move undone: "+l.moved.length+" expense"+(l.moved.length===1?"":"s")+" are back."); setAxLast(null); setReloadTick(t=>t+1);
+    }catch(err){ showToast(err.message,"error"); }
+    finally{ setAxBusy(false); }
+    axLoad();
+  };
+  const AxCard=()=>e("div",{"data-testid":"allexp-card",style:{...S.card,marginBottom:16,padding:20}},
+    e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12,flexWrap:"wrap"}},
+      e("div",{style:{flex:"1 1 280px"}},
+        e("div",{style:{fontWeight:700,color:"var(--t-ink)"}},"🧾 All expenses: every project in one list"),
+        e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:3,lineHeight:1.5}},"See and search the expenses of all projects, including General Expenses. Plans changed? Change an expense's project right in the list; nothing is lost and every move can be undone.")),
+      e("button",{style:S.btn(),"data-testid":"allexp-open",onClick:axOpenWin},"Open all expenses")));
+  const AxModal=()=>{
+    if(!axOpen) return null;
+    const all=axAll||[], q=String(axQ||"").trim().toLowerCase();
+    const cats=Array.from(new Set(all.map(x=>x.category).filter(Boolean))).sort(), vendors=Array.from(new Set(all.map(x=>x.vendor).filter(Boolean))).sort((a,b)=>a.toLowerCase()<b.toLowerCase()?-1:1);
+    const rows=all.filter(x=>(!axP||x.pid===axP)&&(!axCat||x.category===axCat)&&(!axV||(axV==="__none__"?!x.vendor:x.vendor===axV))&&(!axFrom||x.date>=axFrom)&&(!axTo||x.date<=axTo)
+      &&(!q||(x.description+" "+x.vendor+" "+x.pname+" "+x.category+" "+axClean(x.notes)+" "+x.amount.toFixed(2)+" "+x.date).toLowerCase().indexOf(q)>=0)).sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:a.id<b.id?-1:1);
+    const sum=xs=>Math.round(xs.reduce((s,x)=>s+x.amount,0)*100)/100, shown=rows.slice(0,axMore);
+    const byP={}; rows.forEach(x=>{ (byP[x.pname]=byP[x.pname]||{n:0,t:0}); byP[x.pname].n++; byP[x.pname].t+=x.amount; });
+    const selRows=all.filter(x=>axSel[x.key]), allOn=shown.length>0&&shown.every(x=>axSel[x.key]);
+    const toggle=k=>setAxSel(m=>{ const n={...m}; if(n[k]) delete n[k]; else n[k]=true; return n; });
+    const projOpts=(projects||[]).filter(p=>p&&p.id!=null);
+    const projSelect=(x)=>e("select",{style:{...S.input,padding:"4px 6px",fontSize:12,width:"auto",maxWidth:170},"aria-label":"Project of "+x.description,"data-testid":"allexp-proj",disabled:axBusy,value:x.pid,onClick:ev=>ev.stopPropagation(),onChange:ev=>axAsk([x],ev.target.value)},
+      projOpts.map(p=>e("option",{key:p.id,value:String(p.id)},p.name||p.id)));
+    const closeX=()=>{ if(!axBusy) { setAxOpen(false); setAxConfirm(null); } };
+    const c=axConfirm, cTo=c?(projects.find(p=>String(p.id)===c.toPid)||{}).name||c.toPid:"";
+    const th=(h,al)=>e("th",{key:h,style:{...S.th,textAlign:al||"left"}},h);
+    return e("div",{style:{position:"fixed",inset:0,background:"#000c",display:"flex",alignItems:"center",justifyContent:"center",zIndex:50,padding:12},onMouseDown:ev=>{ if(ev.target===ev.currentTarget) closeX(); }},
+      e("div",{"data-testid":"allexp-modal",style:{...S.card,width:"100%",maxWidth:1200,maxHeight:"calc(100vh - 24px)",overflowY:"auto",padding:18}},
+        e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}},
+          e("div",{style:{fontSize:17,fontWeight:800,color:"var(--t-ink)"}},"🧾 All expenses"),
+          e("div",{style:{display:"flex",gap:8}},
+            e("button",{style:S.btn("ghost"),"data-testid":"allexp-refresh",disabled:axBusy,title:"Read every project's expenses again",onClick:axLoad},axBusy?"Reading…":"↻ Refresh"),
+            e("button",{style:S.btn("ghost"),"aria-label":"Close","data-testid":"allexp-close",onClick:closeX},"✕"))),
+        axLast&&e("div",{"data-testid":"allexp-last",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"9px 12px",marginBottom:10,fontSize:12.5,color:"var(--t-ink4)",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}},
+          e("span",null,"✓ Moved "+axLast.moved.length+" expense"+(axLast.moved.length===1?"":"s")+" ("+fmt(axLast.moved.reduce((s,m)=>s+m.amount,0))+") to "+axLast.to+"."),
+          e("button",{style:{...S.btn("ghost"),fontSize:12,padding:"5px 12px"},"data-testid":"allexp-undo",disabled:axBusy,onClick:axUndo},"↶ Undo")),
+        e("div",{style:{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}},
+          e("input",{style:{...S.input,flex:"1 1 170px",maxWidth:260},"aria-label":"Search all expenses","data-testid":"allexp-search",placeholder:"Search description, vendor, amount…",value:axQ,onChange:ev=>{ setAxQ(ev.target.value); setAxMore(100); }}),
+          e("select",{style:{...S.input,flex:"1 1 150px",maxWidth:200},"aria-label":"Project filter","data-testid":"allexp-filter-project",value:axP,onChange:ev=>{ setAxP(ev.target.value); setAxMore(100); }},e("option",{value:""},"All projects"),projOpts.map(p=>e("option",{key:p.id,value:String(p.id)},p.name||p.id))),
+          e("select",{style:{...S.input,flex:"1 1 130px",maxWidth:170},"aria-label":"Category filter",value:axCat,onChange:ev=>{ setAxCat(ev.target.value); setAxMore(100); }},e("option",{value:""},"All categories"),cats.map(k=>e("option",{key:k},k))),
+          e("select",{style:{...S.input,flex:"1 1 130px",maxWidth:180},"aria-label":"Vendor filter",value:axV,onChange:ev=>{ setAxV(ev.target.value); setAxMore(100); }},e("option",{value:""},"All vendors"),vendors.map(k=>e("option",{key:k,value:k},k)),e("option",{value:"__none__"},"(No vendor)")),
+          e("input",{type:"date",style:{...S.input,flex:"0 1 140px"},"aria-label":"From date",value:axFrom,onChange:ev=>{ setAxFrom(ev.target.value); setAxMore(100); }}),
+          e("input",{type:"date",style:{...S.input,flex:"0 1 140px"},"aria-label":"To date",value:axTo,onChange:ev=>{ setAxTo(ev.target.value); setAxMore(100); }}),
+          (axQ||axP||axCat||axV||axFrom||axTo)&&e("button",{style:S.btn("ghost"),onClick:()=>{ setAxQ("");setAxP("");setAxCat("");setAxV("");setAxFrom("");setAxTo(""); }},"Clear")),
+        e("div",{"data-testid":"allexp-total",style:{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",alignItems:"baseline",marginBottom:8,fontSize:13,color:"var(--t-sub)"}},
+          e("span",null,!axAll?"Reading every project's expenses…":rows.length+" expense"+(rows.length===1?"":"s")+" of "+all.length),
+          e("span",{style:{fontWeight:800,color:"var(--t-gold)",fontSize:16}},fmt(sum(rows)))),
+        Object.keys(byP).length>1&&e("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}},Object.keys(byP).sort((a,b)=>byP[b].t-byP[a].t).map(n=>e("span",{key:n,style:{fontSize:11.5,border:"1px solid var(--t-line)",borderRadius:99,padding:"2px 9px",color:"var(--t-ink4)"}},n+" · "+byP[n].n+" · "+fmt(byP[n].t)))),
+        e("div",{style:{border:"1px solid var(--t-line)",borderRadius:8,overflowX:"auto"}},
+          e("table",{style:{minWidth:760}},
+            e("thead",null,e("tr",null,
+              e("th",{style:{...S.th,width:30}},e("input",{type:"checkbox",checked:allOn,disabled:!shown.length,"aria-label":"Tick all shown","data-testid":"allexp-all",onChange:()=>setAxSel(m=>{ const n={...m}; if(allOn) shown.forEach(x=>{ delete n[x.key]; }); else shown.forEach(x=>{ n[x.key]=true; }); return n; })})),
+              th("Date"),th("Description"),th("Project"),th("Category"),th("Vendor"),th("Amount","right"),th(""))),
+            e("tbody",null,shown.map(x=>{ const on=!!axSel[x.key], neg=x.amount<0, orig=neg?all.find(r=>r.pid===x.pid&&r.id===axRet(x)):null, nt=axClean(x.notes);
+              return e("tr",{key:x.key,"data-testid":"allexp-row",style:{background:on?"var(--t-inset)":undefined}},
+                e("td",{style:S.td},e("input",{type:"checkbox",checked:on,"aria-label":"Tick "+x.description,onChange:()=>toggle(x.key)})),
+                e("td",{style:S.td},e("span",{style:{fontSize:12,color:"var(--t-mute)",whiteSpace:"nowrap"}},fmtDate(x.date))),
+                e("td",{style:{...S.td,overflowWrap:"anywhere",minWidth:200}},e("div",null,x.description),
+                  neg&&e("div",{style:{fontSize:11,color:"var(--t-green)",fontWeight:700,marginTop:2}},"↩ Return"+(orig?" of "+orig.description+" ("+fmtDate(orig.date)+")":"")+" · moves with its purchase"),
+                  nt&&e("div",{style:{fontSize:11,color:"var(--t-mute)",marginTop:2,overflowWrap:"anywhere"}},nt)),
+                e("td",{style:S.td},projSelect(x)),
+                e("td",{style:S.td},e("span",{style:S.badge(x.category)},x.category)),
+                e("td",{style:{...S.td,color:"var(--t-mute)"}},x.vendor||"—"),
+                e("td",{style:{...S.td,textAlign:"right",fontWeight:700,whiteSpace:"nowrap",color:neg?"var(--t-green)":"var(--t-ink)"}},fmt(x.amount)),
+                e("td",{style:{...S.td,whiteSpace:"nowrap"}},e("button",{title:"Open this project's expenses",style:{background:"none",border:"none",color:"var(--t-mute)",cursor:"pointer",fontSize:13},onClick:()=>{ setAxOpen(false); fmGo("project",x.pid,"expenses"); }},"↗")));
+            }))),
+          axAll&&rows.length===0&&e("div",{style:{padding:"22px 12px",textAlign:"center",color:"var(--t-mute)",fontSize:13}},"No expenses match.")),
+        rows.length>axMore&&e("div",{style:{textAlign:"center",padding:8}},e("button",{style:S.btn("ghost"),onClick:()=>setAxMore(m=>m+200)},"Show more ("+(rows.length-axMore)+")")),
+        e("div",{"data-testid":"allexp-bar",style:{position:"sticky",bottom:-18,margin:"10px -18px -18px",padding:"10px 18px",background:"var(--t-card, #fff)",borderTop:"2px solid var(--t-line)",display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",zIndex:2}},
+          e("div",{style:{flex:"1 1 200px",fontSize:12.5,color:"var(--t-ink4)"}},selRows.length?selRows.length+" ticked · "+fmt(sum(selRows)):"Tick expenses to move several at once, or use the Project menu on a row."),
+          e("select",{style:{...S.input,width:"auto",padding:"6px 8px",fontSize:12.5,opacity:selRows.length?1:0.4},"aria-label":"Move the ticked expenses to","data-testid":"allexp-bulk",value:"",disabled:!selRows.length||axBusy,onChange:ev=>axAsk(selRows,ev.target.value)},e("option",{value:""},"Move ticked to…"),projOpts.map(p=>e("option",{key:p.id,value:String(p.id)},p.name||p.id))),
+          e("button",{style:S.btn("ghost"),disabled:!selRows.length,onClick:()=>setAxSel({})},"Clear ticks")),
+        c&&e("div",{style:{position:"fixed",inset:0,background:"#000a",display:"flex",alignItems:"center",justifyContent:"center",zIndex:60,padding:16},onMouseDown:ev=>{ if(ev.target===ev.currentTarget&&!axBusy) setAxConfirm(null); }},
+          e("div",{"data-testid":"allexp-confirm",style:{...S.card,width:"100%",maxWidth:520,maxHeight:"calc(100vh - 32px)",overflowY:"auto",padding:20}},
+            e("div",{style:{fontWeight:800,fontSize:16,color:"var(--t-ink)",marginBottom:6}},"Move "+c.rows.length+" expense"+(c.rows.length===1?"":"s")+" to "+cTo+"?"),
+            e("div",{style:{fontSize:12.5,color:"var(--t-mute)",marginBottom:10,lineHeight:1.5}},fmt(sum(c.rows))+" in total"+(c.rows.length>c.picked?" (returns move together with their purchase)":"")+". Each one is copied to "+cTo+", checked, written to the “Expense Moves” log, and only then removed from where it was. Nothing is deleted, and you can undo it."),
+            e("div",{style:{border:"1px solid var(--t-line)",borderRadius:8,maxHeight:220,overflowY:"auto",marginBottom:12}},c.rows.slice(0,40).map(r=>e("div",{key:r.key,style:{display:"flex",justifyContent:"space-between",gap:10,padding:"6px 10px",fontSize:12.5,borderTop:"1px solid var(--t-line2)"}},
+              e("span",{style:{minWidth:0,overflowWrap:"anywhere"}},r.description+" · "+r.pname),e("b",{style:{whiteSpace:"nowrap",color:r.amount<0?"var(--t-green)":"var(--t-ink)"}},fmt(r.amount)))),c.rows.length>40&&e("div",{style:{padding:6,fontSize:11.5,color:"var(--t-mute)"}},"… and "+(c.rows.length-40)+" more")),
+            e("div",{style:{display:"flex",gap:8,justifyContent:"flex-end"}},
+              e("button",{style:S.btn("ghost"),disabled:axBusy,onClick:()=>setAxConfirm(null)},"Cancel"),
+              e("button",{style:{...S.btn(),opacity:axBusy?0.5:1},"data-testid":"allexp-confirm-go",disabled:axBusy,onClick:axDoMove},axBusy?"Moving…":"Move"))))));
+  };
+  // ══ end all expenses ══
 
   // ══ Management → 🏦 Statements: upload bank / card statements (CSV or PDF) and match every line to an expense — proof for your CPA (Statements.gs) ══
   // Nothing here changes an expense unless you press "Add as expense". Matching only ever links a statement line to an expense you already entered.
@@ -6601,7 +6727,7 @@ function App() {
         )
       :e("div",null,
           // Desktop table
-          e("div",{style:{...S.card,padding:0,overflow:"hidden"},className:"desktop-table"},
+          e("div",{style:{...S.card,padding:0,overflowX:"auto"},className:"desktop-table"},
             e("table",null,
               e("thead",null,e("tr",null,
                 ...["Date","Description","Category","Vendor","Amount",""].map((h,i)=>e("th",{key:i,style:{...S.th,textAlign:h==="Amount"?"right":"left"}},h))
@@ -6611,7 +6737,7 @@ function App() {
                   onMouseEnter:ev=>ev.currentTarget.style.background="var(--t-grad1)",
                   onMouseLeave:ev=>ev.currentTarget.style.background=""},
                   e("td",{style:S.td},e("span",{style:{fontSize:12,color:"var(--t-mute)",whiteSpace:"nowrap"}},fmtDate(ex.date))),
-                  e("td",{style:S.td},
+                  e("td",{style:{...S.td,overflowWrap:"anywhere"}},
                     e("div",null,ex.description),
                     ...expMeta(ex)
                   ),
@@ -6638,7 +6764,7 @@ function App() {
             ...filtered.map(ex=>e("div",{key:ex.id,style:{...S.card,marginBottom:10}},
               e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}},
                 e("div",{style:{flex:1}},
-                  e("div",{style:{fontWeight:600,color:"var(--t-ink)",fontSize:14}},ex.description),
+                  e("div",{style:{fontWeight:600,color:"var(--t-ink)",fontSize:14,overflowWrap:"anywhere"}},ex.description),
                   ...expMeta(ex)
                 ),
                 e("div",{style:{fontWeight:800,fontSize:16,color:parseFloat(ex.amount)<0?"var(--t-green)":"var(--t-ink)",marginLeft:8,whiteSpace:"nowrap"}},fmt(ex.amount))
@@ -7275,6 +7401,7 @@ function App() {
       CkCard(),
       PaymentsCard(),
       CompanyLoansCard(),
+      AxCard(),
       StCard(),
       TaxCard(),
 
@@ -7489,6 +7616,7 @@ function App() {
     ReceiptModal(),
     CkNewModal(),
     CkTemplateModal(),
+    AxModal(),
     StReviewModal(),
     StUploadModal(),
     StAddModal(),
