@@ -126,3 +126,9 @@ footer{background:var(--ink);border-top:0}
 @media(max-width:640px){.pillars-grid{grid-template-columns:1fr}.hero{padding-bottom:110px}.hero::after{height:56px}}
 @media(prefers-reduced-motion:reduce){.hero-bg img{animation:none}.hero-bg img:nth-child(n+2){display:none}.hero-logo svg{animation:none}.js .reveal{opacity:1;transform:none;transition:none}html{scroll-behavior:auto}}
 .hero h1 em{background:none;-webkit-text-fill-color:#ffd35c;color:#ffd35c}
+/* NPV logo in nav + footer */
+.nav-mark,.footer-mark{background:none;box-shadow:none;padding:0;color:inherit}
+.nav-mark{width:44px;height:44px;border-radius:11px;filter:drop-shadow(0 6px 10px rgba(27,42,74,.28))}
+.footer-mark{width:34px;height:34px;border-radius:8px}
+.nav-mark svg,.footer-mark svg{display:block;width:100%;height:100%}
+.nav-logo{gap:12px}
