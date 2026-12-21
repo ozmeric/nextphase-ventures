@@ -309,19 +309,6 @@ Push to `main` branch → Cloudflare auto-deploys to `nextphaseventures.co/proje
 
 ---
 
-## Credentials & Keys
-
-| Item | Location |
-|---|---|
-| Gemini API Key | `CONFIG.GEMINI_API_KEY` in `DealChecker.gs` |
-| VAPID Public Key | Cloudflare Worker env variable `VAPID_PUBLIC_KEY` |
-| VAPID Private Key | Cloudflare Worker env variable `VAPID_PRIVATE_KEY` |
-| Push Auth Token | `CONFIG.PUSH_AUTH_TOKEN` in `DealChecker.gs` / Cloudflare env `AUTH_TOKEN` |
-| Apps Script PIN | `var PIN = "2025"` in `Code.gs` |
-| NPV Sheet ID | `1Wq6bTO5ewz64NUd5uFoARjMMmq6aU_69h5f4459eWV4` |
-
----
-
 ## Troubleshooting
 
 | Issue | Fix |
