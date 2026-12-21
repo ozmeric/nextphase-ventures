@@ -408,7 +408,8 @@ option{color:var(--t-ink2);background:var(--t-inset)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="./offmarket.js?v=1"></script>
+<script src="./offmarket.js?v=2"></script>
+<script src="./changeorders.js?v=2"></script>
 <script>
 //<![CDATA[
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -2996,6 +2997,7 @@ function App() {
   },[activeId,reloadTick]);
 
   const activeProject=projects.find(p=>String(p.id)===String(activeId))||null;
+  const cho=window.ChangeOrders?window.ChangeOrders.useChangeOrders(api,authed,projects):null;   // contractor change orders (changeorders.js + ChangeOrders.gs)
 
   const saveExpense=async()=>{
     if(form.vendor){ const _cv=vpCanon(form.vendor); if(_cv!==form.vendor) form.vendor=_cv; }   // one spelling per vendor
@@ -3020,6 +3022,18 @@ function App() {
       setView("expenses");
     }catch(e){showToast("Save failed: "+e.message,"error");}
     setSaving(false);
+  };
+
+  // Approved change order → expense. Checks the Sheet first, so two people (or a retry) can't add it twice.
+  const choToExpense=async(o,f)=>{
+    const projectId=o.projectId, d=await api("getExpenses",{projectId});
+    const there=(d.expenses||[]).some(x=>String(x.id)===String(o.id));
+    if(!there){
+      const text=String(o.item||"").replace(/[\[\]]/g,""), line=text.replace(/\s+/g," ").trim();
+      await api("addExpense",{projectId,expense:{id:o.id,description:"Change order: "+(line.length>120?line.slice(0,120)+"…":line),amount:f.amount,date:f.date,category:f.category,vendor:vpCanon(o.company),notes:line.length>120?text:"From an approved change order"}},0);
+    }
+    setReloadTick(t=>t+1);
+    return there?"already":"added";
   };
 
   const deleteExpense=async id=>{
@@ -5046,6 +5060,8 @@ function App() {
       inProj&&e("div",{key:"tasks",style:S.sideItem(view==="tasks"),onClick:()=>navTo("tasks")},"✅ Tasks"),
       inProj&&e("div",{key:"quotes",style:S.sideItem(view==="quotes"),onClick:()=>navTo("quotes")},"💬 Quotes"),
       inProj&&e("div",{key:"planning",style:S.sideItem(view==="planning"),onClick:()=>navTo("planning")},"📅 Planning"),
+      inProj&&cho&&e("div",{key:"changeorders",style:{...S.sideItem(view==="changeorders"),justifyContent:"space-between"},onClick:()=>navTo("changeorders")},e("span",null,"🧾 Change Orders"),
+        window.ChangeOrders.waiting(cho,activeId)>0&&e("span",{style:{background:"var(--t-gold)",color:"#0a1628",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99}},window.ChangeOrders.waiting(cho,activeId))),
       inProj&&e("div",{key:"loan",style:S.sideItem(view==="loan"),onClick:()=>navTo("loan")},"🏦 Loan & Draws"),
       inProj&&e("div",{key:"pfin",style:S.sideItem(view==="project-finishes"),onClick:()=>navTo("project-finishes")},"🛒 Finishes"),
       inProj&&e("div",{key:"design",style:S.sideItem(view==="design"),onClick:()=>navTo("design")},"🎨 Design"),
@@ -5119,6 +5135,7 @@ function App() {
       )
     ),
 
+    cho&&e(window.ChangeOrders.Banner,{co:cho,projects,go:id=>{const p=projects.find(x=>String(x.id)===String(id));if(p){setActiveId(p.id);setTaskFilter("");setTaskWorkFilter("");setReloadTick(t=>t+1);navTo("changeorders");}}}),
     // ── MANAGEMENT CARD ──
     e("div",{style:{...S.card,marginBottom:20,borderColor:"var(--t-line4)",background:"linear-gradient(135deg,var(--t-card2),var(--t-card3))",cursor:"pointer",transition:"border-color .2s"},
       onClick:()=>{setActiveId(null);navTo("management");}},
@@ -5221,6 +5238,7 @@ function App() {
     ),
 
     !isGeneral&&ProfitStatusCard(),
+    !isGeneral&&cho&&e(window.ChangeOrders.Summary,{co:cho,S,projectId:activeId,go:()=>navTo("changeorders")}),
     !isGeneral&&CkProjectBox(),
 
     // Cost Summary — hidden for General Expenses
@@ -7571,10 +7589,10 @@ function App() {
         e("span",{style:{fontSize:10,fontWeight:700,color:"var(--t-gold)",border:"1px solid color-mix(in srgb, var(--t-gold) 33%, transparent)",borderRadius:99,padding:"2px 8px",marginLeft:4,letterSpacing:"0.04em"}},"BuildFlow")
       ),
       saving&&e("span",{style:{fontSize:12,color:"var(--t-gold)",marginLeft:4}},"Saving…"),
-      activeProject&&view!=="home"&&view!=="design"&&!isFm&&e("div",{style:{marginLeft:"auto"}},
+      activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&!isFm&&e("div",{style:{marginLeft:"auto"}},
         e("button",{style:{...S.btn(),fontSize:13},onClick:()=>view==="tasks"?openAddTask():view==="quotes"?openAddQuote():view==="loan"?openDrawForm(null):openAddExpense()},view==="tasks"?"+ Task":view==="quotes"?"+ Quote":view==="loan"?"+ Draw":"+ Add")
       ),
-      e(ThemeBtn,{push:!(activeProject&&view!=="home"&&view!=="design"&&!isFm)})
+      e(ThemeBtn,{push:!(activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&!isFm)})
     ),
 
     e("div",{style:{display:"flex",flex:1,minHeight:0}},
@@ -7591,6 +7609,7 @@ function App() {
         view==="design"    ?DesignView():
         view==="dashboard" ?DashboardView():
         view==="expenses"  ?ExpensesView():
+        view==="changeorders"?(cho?e(window.ChangeOrders.View,{key:activeId,co:cho,S,showToast,project:activeProject,expenses,loadingExp,categories:REHAB_CATEGORIES,addExpense:choToExpense}):null):
         view==="loan"      ?LoanView():
         view==="tasks"     ?TasksView():
         view==="quotes"    ?QuotesView():
