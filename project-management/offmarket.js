@@ -141,35 +141,104 @@ function fromCSV(text, flags){
   return {list:uniq, listed, found:Object.keys(at)};
 }
 
-/* City of Richmond parcels — public, free, no key */
-const RVA="https://services1.arcgis.com/k3vhq11XkBNeeOfM/ArcGIS/rest/services/Parcels/FeatureServer/0/query";
-const RVA_FIELDS="OBJECTID,PIN,OwnerName,AsrLocationBldgNo,MailAddress,MailCity,MailState,MailZip,LandValue,DwellingValue,TotalValue,PropertyClass,TaxExemptCode,ProvalAsmtNhood";
+/* Public parcel feeds — free, no key. Each area maps its own columns to the same shape. */
+const lay=(name,url,o)=>Object.assign({name,url},o);
+const homeClass = c => /single|two fam|duplex|res(idential)?\b|\b[1-4] ?fam|r\d/i.test(c) && !/vacant|condo|commercial|apartment|multi|exempt|paved|common/i.test(c);
+const idOf=(pre,v)=>"om-"+pre+String(v).replace(/[^A-Za-z0-9]+/g,"").toLowerCase();
+const tx=v=>String(v==null?"":v).trim();
+function saleYears(v,now){ if(/^\d{8}$/.test(tx(v))){ const t=tx(v); v=t.slice(0,4)+"-"+t.slice(4,6)+"-"+t.slice(6); } else if(/^-?\d{9,}$/.test(tx(v))) v=Number(v); return yearsSince(v,now); }
+
 function fromRVA(a){
-  return finish({ id:"om-"+String(a.PIN||a.OBJECTID).replace(/[^A-Za-z0-9]+/g,"").toLowerCase(), src:"City of Richmond", pin:a.PIN||"", address:String(a.AsrLocationBldgNo||"").trim(), city:"Richmond", state:"VA", zip:"",
-    owner:String(a.OwnerName||"").trim(), mail:String(a.MailAddress||"").trim(), mailCity:String(a.MailCity||"").trim(), mailState:String(a.MailState||"").trim(), mailZip:String(a.MailZip||"").trim(),
-    land:num(a.LandValue), building:num(a.DwellingValue), assessed:num(a.TotalValue), type:String(a.PropertyClass||"").trim(), hood:String(a.ProvalAsmtNhood||"").trim(), exempt:String(a.TaxExemptCode||"").trim() });
+  return finish({ id:idOf("",a.PIN||a.OBJECTID), src:"Richmond", pin:a.PIN||"", address:tx(a.AsrLocationBldgNo), city:"Richmond", state:"VA", zip:"",
+    owner:tx(a.OwnerName), mail:tx(a.MailAddress), mailCity:tx(a.MailCity), mailState:tx(a.MailState), mailZip:tx(a.MailZip),
+    land:num(a.LandValue), building:num(a.DwellingValue), assessed:num(a.TotalValue), type:tx(a.PropertyClass), hood:tx(a.ProvalAsmtNhood), exempt:tx(a.TaxExemptCode) });
 }
-async function rvaGet(params){
-  const res=await fetch(RVA+"?"+new URLSearchParams(Object.assign({f:"json"},params)));
-  if(!res.ok) throw new Error("The city's data service answered with an error ("+res.status+"). Try again in a few minutes.");
-  const d=await res.json(); if(d.error) throw new Error("The city's data service said: "+(d.error.message||"error")+(d.error.details&&d.error.details.length?" ("+d.error.details.join("; ")+")":""));
+// Henrico splits the mailing address over 4 lines; which line holds what varies, so read them by content.
+function mailLines(lines){
+  const o={mail:"",mailCity:"",mailState:"",mailZip:""}, rest=[];
+  lines.map(up).filter(Boolean).forEach(l=>{
+    let m;
+    if((m=l.match(/^(\d{5})(-?\d{4})?$/))&&!o.mailZip) o.mailZip=m[1];
+    else if(/^[A-Z]{2}$/.test(l)&&!o.mailState) o.mailState=l;
+    else if((m=l.match(/^([A-Z][A-Z .'-]*?) ([A-Z]{2})(?: (\d{5})(?:-?\d{4})?)?$/))&&/^(A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])$/.test(m[2])){ o.mailCity=m[1]; o.mailState=m[2]; if(m[3]) o.mailZip=m[3]; }
+    else rest.push(l);
+  });
+  const st=rest.findIndex(l=>/^\d+\S* \S/.test(l)||isPO(l));
+  o.mail=st>-1?rest[st]:(rest[0]||"");
+  if(!o.mailCity){ const c=rest.filter((l,i)=>i!==st&&!/\d/.test(l)); if(st>-1&&c.length) o.mailCity=c[c.length-1]; }
+  return o;
+}
+function fromHenrico(a){
+  const land=num(a.LAND_VALUE_CURRENT), b=num(a.IMPROVEMENTS_VALUE_CURRENT);
+  const p=finish(Object.assign({ id:idOf("h-",a.GPIN?a.GPIN+(tx(a.UNIT_ID)&&tx(a.UNIT_ID)!=="0"?"-"+tx(a.UNIT_ID):""):a.OBJECTID), src:"Henrico", pin:tx(a.GPIN), address:tx(a.FULL_ADDRESS)||tx(a.CAMA_FULL_ADDRESS), city:tx(a.CITY)||"Henrico", state:"VA", zip:tx(a.ZIP_CODE).slice(0,5), owner:"",
+    land, building:b, assessed:(land||0)+(b||0), type:tx(a.USE_DESCRIPTION), hood:tx(a.MAGISTERIAL_DISTRICT_NAME), saleDate:"", yearsOwned:saleYears(a.LAST_SALE_DATE) },
+    mailLines([a.MAILING_ADDRESS_01,a.MAILING_ADDRESS_02,a.MAILING_ADDRESS_03,a.MAILING_ADDRESS_04])));
+  if(/\bBOX 90775\b/.test(p.mail)) p.pub=true;   // the county itself
+  return p;
+}
+// Chesterfield: column names are read from the county's service, so a rename there gives a clear message instead of wrong data.
+const CHF_COLS={ oid:["OBJECTID","FID"], pin:["GPIN","TaxID","MPN"], address:["Address","PropertyAddress","SiteAddress","FullAddress","StreetAddress","LocationAddress","SitusAddress","PhysicalAddress"], city:["City","PropertyCity","SiteCity"], zip:["Zip","ZipCode","PropertyZip","SiteZip"],
+  owner:["OwnerName"], mail:["OwnerAddress","OwnerAddre","MailingAddress"], mailCity:["OwnerCity"], mailState:["OwnerState"], mailZip:["OwnerZip"], building:["ImprovementValue","Improvemen"], assessed:["TotalAssessment","TotalAsses"], exempt:["Exempt"], yearBuilt:["YearBuilt"], sqft:["FinishedArea","FinishedAr"], beds:["Bedrooms"], fullBath:["FullBath"], halfBath:["HalfBath"], saleDate:["SaleDate"], hood:["SubdivisionName","Subdivisio"] };
+function mapCols(fields,cols){
+  const key=x=>tx(x).toLowerCase().replace(/[^a-z0-9]/g,""), by={}, m={};
+  fields.forEach(f=>{ by[key(f.alias)]=by[key(f.alias)]||f; }); fields.forEach(f=>{ by[key(f.name)]=f; });
+  Object.keys(cols).forEach(k=>{ for(const n of cols[k]) if(by[key(n)]){ m[k]=by[key(n)]; break; } });
+  return m;
+}
+function fromChesterfield(a,m){
+  const g=k=>m[k]?a[m[k].name]:null, total=num(g("assessed")), b=num(g("building"));
+  const fb=num(g("fullBath")), hb=num(g("halfBath"));
+  return finish({ id:idOf("c-",tx(g("pin"))||tx(g("oid"))), src:"Chesterfield", pin:tx(g("pin")), address:tx(g("address")), city:tx(g("city"))||"Chesterfield", state:"VA", zip:tx(g("zip")).slice(0,5),
+    owner:tx(g("owner")), mail:tx(g("mail")), mailCity:tx(g("mailCity")), mailState:tx(g("mailState")), mailZip:tx(g("mailZip")).slice(0,5),
+    building:b, land:total!=null&&b!=null&&total>=b?total-b:null, assessed:total, sqft:num(g("sqft")), beds:num(g("beds")), baths:fb==null?null:fb+(hb||0)*0.5, yearBuilt:num(g("yearBuilt")),
+    yearsOwned:saleYears(g("saleDate")), hood:tx(g("hood")), exempt:yes(g("exempt"))?"yes":"" });
+}
+
+const AREAS={
+  rva:lay("Richmond","https://services1.arcgis.com/k3vhq11XkBNeeOfM/ArcGIS/rest/services/Parcels/FeatureServer/0",{cls:"PropertyClass",
+    fields:"OBJECTID,PIN,OwnerName,AsrLocationBldgNo,MailAddress,MailCity,MailState,MailZip,LandValue,DwellingValue,TotalValue,PropertyClass,TaxExemptCode,ProvalAsmtNhood",
+    where:(lo,hi)=>"TotalValue>="+lo+" AND TotalValue<="+hi+" AND DwellingValue>0", map:fromRVA}),
+  henrico:lay("Henrico","https://portal.henrico.gov/mapping/rest/services/GISViewerExternal/RealEstate/MapServer/0",{cls:"USE_DESCRIPTION",
+    fields:"OBJECTID,GPIN,UNIT_ID,FULL_ADDRESS,CAMA_FULL_ADDRESS,CITY,ZIP_CODE,MAILING_ADDRESS_01,MAILING_ADDRESS_02,MAILING_ADDRESS_03,MAILING_ADDRESS_04,LAST_SALE_DATE,MAGISTERIAL_DISTRICT_NAME,USE_DESCRIPTION,LAND_VALUE_CURRENT,IMPROVEMENTS_VALUE_CURRENT",
+    where:(lo,hi)=>"IMPROVEMENTS_VALUE_CURRENT>0 AND IMPROVEMENTS_VALUE_CURRENT<="+hi+" AND LAND_VALUE_CURRENT<="+hi, map:fromHenrico}),
+  chf:lay("Chesterfield","https://services3.arcgis.com/TsynfzBSE6sXfoLq/arcgis/rest/services/Cadastral_ProdA/FeatureServer/3",{})
+};
+async function gisGet(area,path,params){
+  const who=area.name+"'s data service"; let res;
+  try{ res=await fetch(area.url+path+"?"+new URLSearchParams(Object.assign({f:"json"},params))); }
+  catch(_){ throw new Error("Couldn't reach "+who+". It may be down, or blocking requests from this site."); }
+  if(!res.ok) throw new Error(who+" answered with an error ("+res.status+"). Try again in a few minutes.");
+  let d; try{ d=await res.json(); }catch(_){ throw new Error(who+" didn't send data back. Try again in a few minutes."); }
+  if(d.error) throw new Error(who+" said: "+(d.error.message||"error")+(d.error.details&&d.error.details.length?" ("+[].concat(d.error.details).join("; ")+")":""));
   return d;
 }
-const homeClass = c => /single|two fam|duplex|res(idential)?\b|1.?-?.?4|r\d/i.test(c) && !/vacant|condo|commercial|apartment|multi|exempt|paved|common/i.test(c);
-async function rvaClasses(){
-  const d=await rvaGet({where:"1=1",outFields:"PropertyClass",returnDistinctValues:"true",returnGeometry:"false",orderByFields:"PropertyClass"});
-  return (d.features||[]).map(f=>f.attributes.PropertyClass).filter(Boolean);
+async function areaClasses(k){
+  const A=AREAS[k]; if(!A.cls) return [];
+  const d=await gisGet(A,"/query",{where:"1=1",outFields:A.cls,returnDistinctValues:"true",returnGeometry:"false",orderByFields:A.cls});
+  return (d.features||[]).map(f=>f.attributes[A.cls]).filter(Boolean);
 }
-async function rvaPull(opt,onProgress){
-  let last=-1, out=[];
-  const cls=opt.classes.map(c=>"'"+c.replace(/'/g,"''")+"'").join(",");
-  for(let page=0;page<60;page++){
-    const d=await rvaGet({where:"OBJECTID>"+last+" AND TotalValue>="+opt.min+" AND TotalValue<="+opt.max+" AND DwellingValue>0 AND PropertyClass IN ("+cls+")",outFields:RVA_FIELDS,returnGeometry:"false",orderByFields:"OBJECTID",resultRecordCount:"2000"});
+async function areaPull(k,opt,onProgress){
+  const A=AREAS[k]; let where,fields,map,oid="OBJECTID";
+  if(k==="chf"){
+    const meta=await gisGet(A,"",{}), m=mapCols(meta.fields||[],CHF_COLS);
+    const gone=["oid","address","assessed","beds"].filter(x=>!m[x]);
+    if(gone.length) throw new Error("Chesterfield changed its data layout (missing: "+gone.join(", ")+"). Send this message to Claude to fix.");
+    const isNum=f=>/Integer|Double|Single/.test(f.type||"");
+    where=isNum(m.assessed)?m.assessed.name+">="+opt.min+" AND "+m.assessed.name+"<="+opt.max:"1=1";
+    if(isNum(m.beds)) where+=" AND "+m.beds.name+">0";
+    oid=m.oid.name; fields=Object.keys(m).map(x=>m[x].name).filter((x,i,l)=>l.indexOf(x)===i).join(","); map=a=>fromChesterfield(a,m);
+  }else{
+    where=A.where(opt.min,opt.max)+" AND "+A.cls+" IN ("+opt.classes.map(c=>"'"+c.replace(/'/g,"''")+"'").join(",")+")"; fields=A.fields; map=A.map;
+  }
+  let last=-1; const out=[];
+  for(let page=0;page<120;page++){
+    const d=await gisGet(A,"/query",{where:oid+">"+last+" AND "+where,outFields:fields,returnGeometry:"false",orderByFields:oid,resultRecordCount:"2000"});
     const fs=d.features||[]; if(!fs.length) break;
-    fs.forEach(f=>out.push(fromRVA(f.attributes))); last=fs[fs.length-1].attributes.OBJECTID; onProgress(out.length);
+    fs.forEach(f=>out.push(map(f.attributes))); last=fs[fs.length-1].attributes[oid]; onProgress(out.length);
     if(fs.length<2000&&!d.exceededTransferLimit) break;
   }
-  const seen={}; return out.filter(p=>p.address&&!p.pub&&!p.exempt&&(seen[p.id]?false:(seen[p.id]=1)));
+  const seen={};
+  return out.filter(p=>p.address&&!p.pub&&!p.exempt&&p.assessed>=opt.min&&p.assessed<=opt.max&&(k!=="chf"||p.beds>0)&&(seen[p.id]?false:(seen[p.id]=1)));
 }
 
 /* Letter + exports */
@@ -188,12 +257,12 @@ function letter(p, me){
 const cell = v => { v=String(v==null?"":v); if(/^[=+\-@]/.test(v)) v="'"+v; return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
 function toCSV(list,set){
   const H=["Owner","Mailing Address","Mailing City","Mailing State","Mailing Zip","Property Address","Property City","Parcel","Score","Why","ARV (rough unless checked)","Repairs","Opening Offer","Max Offer","Plan","Status"];
-  return [H.join(",")].concat(list.map(p=>{ const o=offer(p,set,p.strategy); return [p.owner,p.mail,p.mailCity,p.mailState,p.mailZip,p.address,p.city,p.pin,p.score,(p.reasons||[]).map(r=>r.txt).join("; "),o.arv,o.rehab,o.open,o.max,p.strategy==="assign"?"Assign":"NPV buys",p.status||""].map(cell).join(","); })).join("\r\n");
+  return [H.join(",")].concat(list.map(p=>{ const o=offer(p,set,p.strategy); return [p.owner||"Property Owner",p.mail,p.mailCity,p.mailState,p.mailZip,p.address,p.city,p.pin,p.score,(p.reasons||[]).map(r=>r.txt).join("; "),o.arv,o.rehab,o.open,o.max,p.strategy==="assign"?"Assign":"NPV buys",p.status||""].map(cell).join(","); })).join("\r\n");
 }
 // Contracts assigned (or being assigned) in the last 12 months — Virginia license check
 const assignCount = (leads,now) => leads.filter(l=>l.strategy==="assign"&&l.contractAt&&((now||Date.now())-new Date(l.contractAt).getTime())<365*864e5).length;
 
-const Logic={num,normAddr,absentee,isEstate,isCompany,isPublic,score,offer,finish,rank,parseCSV,fromCSV,fromRVA,homeClass,letter,toCSV,assignCount,DEFAULTS};
+const Logic={num,normAddr,absentee,isEstate,isCompany,isPublic,score,offer,finish,rank,parseCSV,fromCSV,fromRVA,fromHenrico,fromChesterfield,mapCols,CHF_COLS,mailLines,areaPull,areaClasses,homeClass,letter,toCSV,assignCount,DEFAULTS};
 if(typeof module!=="undefined"&&module.exports){ module.exports=Logic; return; }
 
 /* ───────────── SCREEN ───────────── */
@@ -214,8 +283,8 @@ function OffMarket({api,S,showToast}){
   const [sync,setSync]=useState("loading");     // loading | on | off
   const [syncMsg,setSyncMsg]=useState("");
   const [busy,setBusy]=useState(""), [err,setErr]=useState("");
-  const [src,setSrc]=useState("rva"), [min,setMin]=useState("100000"), [max,setMax]=useState("350000");
-  const [classes,setClasses]=useState(null), [picked,setPicked]=useState([]), [showCls,setShowCls]=useState(false);
+  const [src,setSrc]=useState("areas"), [areas,setAreas]=useState(()=>LS.get("areas",["rva","henrico","chf"])), [areaF,setAreaF]=useState(""), [help,setHelp]=useState(()=>LS.get("help",window.innerWidth>768)), [min,setMin]=useState("100000"), [max,setMax]=useState("350000");
+  const [classes,setClasses]=useState({}), [picked,setPicked]=useState({}), [showCls,setShowCls]=useState(false);
   const [flags,setFlags]=useState({});
   const [noCo,setNoCo]=useState(true), [onlyAbs,setOnlyAbs]=useState(false), [limit,setLimit]=useState(25), [q,setQ]=useState("");
   const [open,setOpen]=useState(null), [showSet,setShowSet]=useState(false), [stFilter,setStFilter]=useState("Open"), [ltr,setLtr]=useState(null);
@@ -247,22 +316,27 @@ function OffMarket({api,S,showToast}){
   };
   const edit=(id,ch,now)=>{ patch(id,Object.assign({_dirty:true,updatedAt:new Date().toISOString()},ch)); clearTimeout(timers.current[id]); timers.current[id]=setTimeout(()=>push(id),now?0:900); };
 
-  const setResults=(list,label,note)=>{ const r={list:rank(list),label,note,at:new Date().toISOString(),total:list.length}; CACHE=r; setRes(r); LS.set("results",Object.assign({},r,{list:r.list.slice(0,300)})); setLimit(25); setOpen(null); };
+  const setResults=(list,label,note)=>{ const r={list:rank(list),label,note,at:new Date().toISOString(),total:list.length}; CACHE=r; setRes(r); { const n={}; LS.set("results",Object.assign({},r,{list:r.list.filter(p=>(n[p.src]=(n[p.src]||0)+1)<=200)})); } setAreaF(""); setLimit(25); setOpen(null); };
 
-  const loadClasses=async()=>{ const c=await rvaClasses(); setClasses(c); const p=c.filter(homeClass); setPicked(p); return p; };
+  const loadClasses=async k=>{ if(classes[k]) return picked[k]||[]; const c=await areaClasses(k), p=c.filter(homeClass); setClasses(o=>Object.assign({},o,{[k]:c})); setPicked(o=>Object.assign({},o,{[k]:p})); return p; };
+  const toggleArea=k=>{ const a=areas.includes(k)?areas.filter(x=>x!==k):areas.concat(k); setAreas(a); LS.set("areas",a); setErr(""); };
   const search=async()=>{
     setErr(""); const lo=num(min)||0, hi=num(max)||99999999;
     if(lo>hi){ setErr("The lowest value is higher than the highest value."); return; }
-    try{
-      setBusy("Asking the city for property types…");
-      const p=classes?picked:await loadClasses();
-      if(!p.length){ setShowCls(true); setErr("Pick at least one property type below, then search again."); return; }
-      setBusy("Pulling properties…");
-      const list=await rvaPull({min:lo,max:hi,classes:p},n=>setBusy("Pulling properties… "+n.toLocaleString()+" so far"));
-      if(!list.length){ setErr("The city returned no houses in that range. Try a wider value range or other property types."); return; }
-      setResults(list,"City of Richmond","");
-    }catch(x){ setErr(/Failed to fetch|NetworkError|Load failed/i.test(x.message)?"Couldn't reach the city's data service. Check your connection and try again.":x.message); }
-    finally{ setBusy(""); }
+    if(!areas.length){ setErr("Pick at least one area."); return; }
+    let all=[]; const bad=[], done=[];
+    for(const k of ["rva","henrico","chf"].filter(x=>areas.includes(x))){
+      const nm=AREAS[k].name;
+      try{
+        setBusy("Searching "+nm+"…");
+        const p=AREAS[k].cls?await loadClasses(k):[];
+        if(AREAS[k].cls&&!p.length){ setShowCls(true); throw new Error(nm+": pick at least one property type, then search again."); }
+        const list=await areaPull(k,{min:lo,max:hi,classes:p},n=>setBusy("Searching "+nm+"… "+n.toLocaleString()));
+        if(list.length){ all=all.concat(list); done.push(nm); } else bad.push(nm+" returned no houses in that range.");
+      }catch(x){ bad.push(x.message); }
+    }
+    setBusy(""); if(bad.length) setErr(bad.join(" "));
+    if(all.length) setResults(all,done.join(", "),"");
   };
   const importFile=async f=>{
     if(!f) return; setErr("");
@@ -276,7 +350,7 @@ function OffMarket({api,S,showToast}){
   };
 
   const savedIds=useMemo(()=>{ const m={}; saved.forEach(l=>m[l.id]=1); return m; },[saved]);
-  const shown=useMemo(()=>!res?[]:res.list.filter(p=>!savedIds[p.id]&&!skip[p.id]&&!(noCo&&p.company)&&!(onlyAbs&&p.absentee!=="yes")&&(!q||up([p.address,p.owner,p.hood,p.zip].join(" ")).includes(up(q)))),[res,savedIds,skip,noCo,onlyAbs,q]);
+  const shown=useMemo(()=>!res?[]:res.list.filter(p=>!savedIds[p.id]&&!skip[p.id]&&!(noCo&&p.company)&&!(onlyAbs&&p.absentee!=="yes")&&!(areaF&&p.src!==areaF)&&(!q||up([p.address,p.owner,p.hood,p.zip].join(" ")).includes(up(q)))),[res,savedIds,skip,noCo,onlyAbs,q,areaF]);
   const save=(p,strategy)=>{ const l=Object.assign({},p,{strategy,status:"New",notes:"",savedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),_dirty:true}); keep([l].concat(savedRef.current)); push(l.id); showToast("Saved to your leads"); };
   const doSkip=p=>{ const s=Object.assign({},skip,{[p.id]:1}); setSkip(s); LS.set("skip",s); };
   const remove=async l=>{ if(!window.confirm("Remove "+nice(l.address)+" from your leads?")) return;
@@ -298,8 +372,8 @@ function OffMarket({api,S,showToast}){
   const grid=(m,kids,x)=>h("div",{style:Object.assign({display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax("+m+"px,1fr))",gap:10},x||{})},...kids);
   const stat=(l,v,c)=>h("div",{style:{background:"var(--t-inset)",borderRadius:8,padding:"10px 12px",minWidth:0}},h("div",{style:{fontSize:11,color:"var(--t-sub)",marginBottom:3}},l),h("div",{style:{fontSize:15,fontWeight:800,color:c||"var(--t-ink)"}},v));
 
-  const facts=p=>[p.owner&&"Owner: "+nice(p.owner),p.mail&&"Mail: "+[nice(p.mail),nice(p.mailCity),p.mailState,p.mailZip].filter(Boolean).join(", "),p.sqft&&p.sqft.toLocaleString()+" sqft",p.beds&&p.beds+" bed",p.baths&&p.baths+" bath",p.yearBuilt&&"Built "+p.yearBuilt,p.assessed&&"Assessed "+$(p.assessed),p.estValue&&"Est. value "+$(p.estValue),p.loanBal!=null&&"Owes about "+$(p.loanBal),p.phone&&"Phone: "+p.phone,p.pin&&"Parcel "+p.pin].filter(Boolean);
-  const links=p=>{ const a=encodeURIComponent(fullAddr(p)); return h("div",{style:{display:"flex",gap:14,flexWrap:"wrap",margin:"10px 0"}},[["Zillow","https://www.zillow.com/homes/"+a+"_rb/"],["Google Maps","https://www.google.com/maps/search/?api=1&query="+a],["Sold comps search","https://www.google.com/search?q="+encodeURIComponent("recently sold homes near "+fullAddr(p))]].map(x=>h("a",{key:x[0],href:x[1],target:"_blank",rel:"noopener noreferrer",style:{color:"var(--t-gold)",fontSize:13,fontWeight:600}},x[0]))); };
+  const facts=p=>[p.owner?"Owner: "+nice(p.owner):"Owner name not in this data",p.yearsOwned!=null&&"Last sold "+(p.yearsOwned<1?"within a year":Math.floor(p.yearsOwned)+" years ago"),p.mail&&"Mail: "+[nice(p.mail),nice(p.mailCity),p.mailState,p.mailZip].filter(Boolean).join(", "),p.sqft&&p.sqft.toLocaleString()+" sqft",p.beds&&p.beds+" bed",p.baths&&p.baths+" bath",p.yearBuilt&&"Built "+p.yearBuilt,p.assessed&&"Assessed "+$(p.assessed),p.estValue&&"Est. value "+$(p.estValue),p.loanBal!=null&&"Owes about "+$(p.loanBal),p.phone&&"Phone: "+p.phone,p.pin&&"Parcel "+p.pin].filter(Boolean);
+  const links=p=>{ const a=encodeURIComponent(fullAddr(p)); return h("div",{style:{display:"flex",gap:14,flexWrap:"wrap",margin:"10px 0"}},[["Zillow","https://www.zillow.com/homes/"+a+"_rb/"],["Google Maps","https://www.google.com/maps/search/?api=1&query="+a]].concat(p.src==="Henrico"?[["Henrico owner lookup","https://henrico.gov/finance/online-real-estate-data/"]]:[]).concat([["Sold comps search","https://www.google.com/search?q="+encodeURIComponent("recently sold homes near "+fullAddr(p))]]).map(x=>h("a",{key:x[0],href:x[1],target:"_blank",rel:"noopener noreferrer",style:{color:"var(--t-gold)",fontSize:13,fontWeight:600}},x[0]))); };
 
   const Row=(p,isLead)=>{
     const st=p.strategy||"npv", o=offer(p,set,st), isOpen=open===p.id;
@@ -318,6 +392,7 @@ function OffMarket({api,S,showToast}){
         isLead&&h("div",{style:{marginBottom:12}},h("div",{style:S.label},"Status"),h("div",{style:{display:"flex",gap:6,flexWrap:"wrap"}},STATUSES.map(x=>h("button",{key:x,"aria-pressed":p.status===x,onClick:()=>setStatus(p,x),style:{padding:"8px 14px",borderRadius:99,fontSize:12,fontWeight:700,border:"1px solid "+(p.status===x?ST_CLR[x]:"var(--t-line)"),background:p.status===x?__ta(ST_CLR[x],"33"):"transparent",color:p.status===x?ST_CLR[x]:"var(--t-sub)"}},x)))),
         isLead&&h("div",{style:{marginBottom:12}},h("div",{style:S.label},"Plan"),h("div",{style:{display:"flex",gap:6}},[["npv","NPV buys it"],["assign","Assign for a fee"]].map(x=>h("button",{key:x[0],"aria-pressed":st===x[0],onClick:()=>edit(p.id,{strategy:x[0]},true),style:small(st===x[0]?"primary":"ghost")},x[1])))),
         isLead&&st==="assign"&&warn("lic",h("span",null,h("b",null,"License check: "),nAssign+" assigned contract"+(nAssign===1?"":"s")+" in the last 12 months. In Virginia, dealing in contracts for pay twice or more in 12 months can require a broker's license, and offers may count too. Ask your attorney before going further."),nAssign>=1?"var(--t-red)":"var(--t-amber)"),
+        isLead&&p.src==="Henrico"&&h("div",{style:{marginBottom:12}},fld("Owner name (from the county lookup)",p.owner,v=>{ const n=finish(Object.assign({},p,{owner:v})), sc=score(n); edit(p.id,{owner:v,estate:n.estate,company:n.company,score:sc.score,reasons:sc.reasons}); },"Look it up, then type it here","text")),
         isLead&&grid(150,[fld("ARV from comps",p.arv,v=>edit(p.id,{arv:v.replace(/[^0-9.]/g,"")}),"Rough: "+$(o.arv)),fld("Repairs",p.rehab,v=>edit(p.id,{rehab:v.replace(/[^0-9.]/g,"")}),"Rough: "+$(o.rehab))],{marginBottom:12}),
         grid(120,[stat("Opening offer",o.works?$(o.open):"—","var(--t-green)"),stat(st==="assign"?"Max to seller":"Max offer",o.works?$(o.max):"—","var(--t-gold)"),stat("ARV"+(o.arvOwn?"":" (rough)"),$(o.arv)),stat("Repairs"+(o.rehabOwn?"":" (rough)"),$(o.rehab)),st==="assign"?stat("Your fee",$(o.fee)):stat("Est. flip profit",o.works?$(o.profit):"—",o.profit<0?"var(--t-red)":"var(--t-green)")]),
         h("div",{style:Object.assign({},muted,{marginTop:8})},"Max is the lower of 70% rule ("+$(o.rule70)+") and your NPV formula ("+$(o.formula)+")"+(st==="assign"?", minus the "+$(o.fee)+" fee":"")+"."),
@@ -328,28 +403,51 @@ function OffMarket({api,S,showToast}){
             h("div",{style:{display:"flex",gap:8,flexWrap:"wrap",marginTop:12}},h("button",{style:small(),onClick:()=>setLtr(p.id)},"Write letter"),h("button",{style:small("danger"),onClick:()=>remove(p)},"Remove")))));
   };
 
+  const areaList=useMemo(()=>res?Array.from(new Set(res.list.map(p=>p.src))).filter(x=>x!=="Imported list"):[],[res]);
+  const B=(t,x)=>h("li",{style:{marginBottom:5}},h("b",{style:{color:"var(--t-ink)"}},t),x);
+  const Pts=(t,n)=>h("div",{key:t,style:{display:"flex",justifyContent:"space-between",gap:12,padding:"6px 0",borderBottom:"1px solid var(--t-line)",fontSize:13,color:"var(--t-ink3)"}},h("span",null,t),h("b",{style:{color:"var(--t-ink)",whiteSpace:"nowrap"}},n));
+  const H=t=>h("div",{style:{fontWeight:800,fontSize:14,color:"var(--t-ink)",margin:"16px 0 8px"}},t);
+  const Help=()=>h("div",{style:Object.assign({},S.card,{marginBottom:16,padding:"14px 20px"})},
+    h("button",{"aria-expanded":help,onClick:()=>{setHelp(!help);LS.set("help",!help);},style:{display:"flex",justifyContent:"space-between",gap:10,width:"100%",background:"none",border:"none",padding:0,textAlign:"left",color:"var(--t-ink)",fontWeight:800,fontSize:14}},h("span",null,"What is this looking for?"),h("span",{"aria-hidden":true,style:{color:"var(--t-sub)",fontSize:12}},help?"▲ Hide":"▼ Show")),
+    help&&h("div",{"data-testid":"om-help",style:{marginTop:8}},
+      h("div",{style:Object.assign({},muted,{fontSize:13})},"Houses with signs that the owner may be willing to sell cheap. A high score means there are signs. It doesn't prove the owner wants to sell."),
+      H("Which houses get in"),
+      h("ul",{style:{paddingLeft:18,fontSize:13,color:"var(--t-ink3)",lineHeight:1.5}},B("Assessed value ","between the two numbers you set."),B("A house on it, ","not an empty lot. Property types shows exactly which kinds are included."),B("Not public or tax-exempt, ","where the records show it."),B("Not owned by a company, ","unless you untick Hide companies.")),
+      H("How the score adds up"),
+      grid(260,[h("div",{key:1},Pts("Estate or heirs own it","25"),Pts("In pre-foreclosure *","25"),Pts("Behind on taxes *","25"),Pts("Owner lives out of state","20"),Pts("Marked vacant *","20"),Pts("Owned 15 years or more","15")),
+        h("div",{key:2},Pts("Equity of 50% or more *","15"),Pts("Equity of 30% to 49% *","8"),Pts("Owner lives elsewhere in Virginia","12"),Pts("Landlord with 2 to 15 properties in the list","10"),Pts("House is under half of the assessed value","10"),Pts("Built before 1970","5"))],{columnGap:28,rowGap:0}),
+      h("div",{style:Object.assign({},muted,{marginTop:8})},"* Only from an imported list, such as PropStream. The county records don't have these. Scores stop at 100."),
+      H("What each area's records include"),
+      h("ul",{style:{paddingLeft:18,fontSize:13,color:"var(--t-ink3)",lineHeight:1.5}},B("Chesterfield: ","the most detail. Owner, mailing address, last sale, year built, size, beds and baths."),B("Henrico: ","mailing address and last sale, but no owner names. It can't spot estates or hide companies, so look up the owner before you mail."),B("Richmond: ","owner and mailing address, but no sale date, year built or size.")),
+      h("div",{style:Object.assign({},muted,{marginTop:4})},"Because the records differ, Chesterfield houses can score higher than the same kind of house elsewhere. Use the area filter to compare within one place."),
+      H("What it can't see"),
+      h("div",{style:{fontSize:13,color:"var(--t-ink3)",lineHeight:1.5}},"Condition, mortgages, phone numbers, or whether a house is already listed. Check Zillow and Google Maps before you save a lead.")));
+
   const Find=()=>h("div",null,
+    Help(),
     h("div",{style:Object.assign({},S.card,{marginBottom:16})},
-      h("div",{style:{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}},[["rva","City of Richmond (free)"],["csv","Import a list"]].map(x=>h("button",{key:x[0],"aria-pressed":src===x[0],onClick:()=>{setSrc(x[0]);setErr("");},style:small(src===x[0]?"primary":"ghost")},x[1]))),
-      src==="rva"?h("div",null,
+      h("div",{style:{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}},[["areas","Search county records (free)"],["csv","Import a list"]].map(x=>h("button",{key:x[0],"aria-pressed":src===x[0],onClick:()=>{setSrc(x[0]);setErr("");},style:small(src===x[0]?"primary":"ghost")},x[1]))),
+      src==="areas"?h("div",null,
+        h("div",{role:"group","aria-label":"Areas",style:{display:"flex",gap:18,flexWrap:"wrap",marginBottom:10}},["rva","henrico","chf"].map(k=>h("span",{key:k},chk(AREAS[k].name,areas.includes(k),()=>toggleArea(k))))),
         grid(150,[fld("Assessed from",min,setMin),fld("Assessed to",max,setMax)]),
         h("div",{style:{display:"flex",gap:10,alignItems:"center",marginTop:14,flexWrap:"wrap"}},h("button",{style:small(),disabled:!!busy,onClick:search},busy||"Find houses"),
-          h("button",{style:small("ghost"),disabled:!!busy,onClick:async()=>{ if(!classes){ setErr(""); setBusy("Loading property types…"); try{ await loadClasses(); }catch(x){ setErr("Couldn't load property types: "+x.message); } setBusy(""); } setShowCls(v=>!v); }},"Property types"+(classes?" ("+picked.length+")":""))),
-        showCls&&classes&&h("div",{style:{marginTop:12,maxHeight:220,overflowY:"auto",background:"var(--t-inset)",borderRadius:8,padding:"8px 12px",display:"flex",flexDirection:"column"}},classes.map(c=>h("div",{key:c},chk(c,picked.includes(c),v=>setPicked(v?picked.concat(c):picked.filter(x=>x!==c)))))),
-        h("div",{style:Object.assign({},muted,{marginTop:12})},"The city's data has owners, mailing addresses and assessments. It doesn't have mortgages, years owned, foreclosures, phone numbers, or whether a house is already listed. Import a PropStream list for those."))
+          h("button",{style:small("ghost"),disabled:!!busy,"aria-expanded":showCls,onClick:async()=>{ if(!showCls){ setErr(""); const bad=[]; setBusy("Loading property types…"); for(const k of areas) if(AREAS[k].cls) try{ await loadClasses(k); }catch(x){ bad.push(x.message); } setBusy(""); if(bad.length) setErr(bad.join(" ")); } setShowCls(!showCls); }},"Property types")),
+        showCls&&h("div",{style:{marginTop:12,maxHeight:260,overflowY:"auto",background:"var(--t-inset)",borderRadius:8,padding:"8px 12px"}},areas.map(k=>h("div",{key:k,style:{marginBottom:8}},h("div",{style:S.label},AREAS[k].name),
+          !AREAS[k].cls?h("div",{style:muted},"Any house with at least one bedroom."):(classes[k]||[]).map(c=>h("div",{key:c},chk(c,(picked[k]||[]).includes(c),v=>setPicked(o=>Object.assign({},o,{[k]:v?(o[k]||[]).concat(c):(o[k]||[]).filter(x=>x!==c)})))))))))
       :h("div",null,
         h("div",{style:Object.assign({},muted,{marginBottom:10})},"Works with PropStream exports and any CSV that has a header row, including Henrico or Chesterfield lists. Houses already listed for sale are skipped."),
         h("div",{style:S.label},"Everyone in this file is…"),
         h("div",{style:{display:"flex",gap:16,flexWrap:"wrap",marginBottom:12}},chk("In pre-foreclosure",flags.preforeclosure,v=>setFlags(Object.assign({},flags,{preforeclosure:v}))),chk("Behind on taxes",flags.taxDelinquent,v=>setFlags(Object.assign({},flags,{taxDelinquent:v}))),chk("Vacant",flags.vacant,v=>setFlags(Object.assign({},flags,{vacant:v})))),
         h("label",{style:Object.assign({},small(),{display:"inline-block"})},busy||"Choose CSV file",h("input",{type:"file",accept:".csv,.tsv,.txt,.xlsx","data-testid":"om-file",style:{position:"absolute",width:1,height:1,opacity:0},onChange:ev=>{importFile(ev.target.files[0]);ev.target.value="";}}))),
       err&&h("div",{role:"alert",style:{marginTop:12,color:"var(--t-red)",fontSize:13,lineHeight:1.5}},err)),
-    !res?h("div",{style:Object.assign({},S.card,{textAlign:"center",padding:"36px 16px"})},h("div",{style:{fontWeight:700,color:"var(--t-ink)",marginBottom:6}},"No search yet"),h("div",{style:muted},"Search the city or import a list. The most motivated owners come up first."))
+    !res?h("div",{style:Object.assign({},S.card,{textAlign:"center",padding:"36px 16px"})},h("div",{style:{fontWeight:700,color:"var(--t-ink)",marginBottom:6}},"No search yet"),h("div",{style:muted},"Search county records or import a list. The most motivated owners come up first."))
     :h("div",null,
       h("div",{style:{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",alignItems:"center",marginBottom:8}},
         h("div",{style:{fontSize:13,color:"var(--t-ink2)"}},h("b",null,"Top "+Math.min(limit,shown.length)+" of "+shown.length.toLocaleString()),"  from "+res.label+", "+new Date(res.at).toLocaleDateString("en-US",{month:"short",day:"numeric"})+(res.total>res.list.length?" (best "+res.list.length+" kept)":"")),
         shown.length>0&&h("button",{style:small("ghost"),onClick:()=>download(shown.slice(0,limit))},"Download these")),
       res.note&&h("div",{style:Object.assign({},muted,{marginBottom:8})},res.note),
-      h("div",{style:{display:"flex",gap:16,flexWrap:"wrap",alignItems:"center",marginBottom:12}},h("input",{"aria-label":"Search results",style:Object.assign({},S.input,{maxWidth:240,padding:"8px 12px"}),placeholder:"Street, owner or zip",value:q,onChange:ev=>setQ(ev.target.value)}),chk("Hide companies",noCo,setNoCo),chk("Only absentee owners",onlyAbs,setOnlyAbs)),
+      h("div",{style:{display:"flex",gap:16,flexWrap:"wrap",alignItems:"center",marginBottom:12}},h("input",{"aria-label":"Search results",style:Object.assign({},S.input,{maxWidth:240,padding:"8px 12px"}),placeholder:"Street, owner or zip",value:q,onChange:ev=>setQ(ev.target.value)}),chk("Hide companies",noCo,setNoCo),chk("Only absentee owners",onlyAbs,setOnlyAbs),
+        areaList.length>1&&h("select",{"aria-label":"Area",value:areaF,onChange:ev=>{setAreaF(ev.target.value);setLimit(25);},style:Object.assign({},S.input,{width:"auto",padding:"8px 12px"})},h("option",{value:""},"All areas"),areaList.map(a=>h("option",{key:a,value:a},a)))),
       shown.slice(0,limit).map(p=>Row(p,false)),
       shown.length===0&&h("div",{style:Object.assign({},S.card,muted)},"Nothing left with these filters."),
       shown.length>limit&&h("button",{style:Object.assign({},S.btn("ghost"),{width:"100%"}),onClick:()=>setLimit(limit+25)},"Show 25 more")));
