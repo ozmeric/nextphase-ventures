@@ -408,6 +408,7 @@ option{color:var(--t-ink2);background:var(--t-inset)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="./offmarket.js?v=1"></script>
 <script>
 //<![CDATA[
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -5017,7 +5018,7 @@ function App() {
   const Sidebar=()=>{
     const isMgmt = view==="management";
     const isProject = (p) => p.id===activeId&&!["home","management"].includes(view);
-    const inProj = !isMgmt&&activeProject&&!activeProject.description?.includes("No budget")&&!["home","management","vendors","finishes","briefing","leads","fm-leads","fm-social","fm-calendar","fm-ask"].includes(view);
+    const inProj = !isMgmt&&activeProject&&!activeProject.description?.includes("No budget")&&!["home","management","vendors","finishes","briefing","leads","offmarket","fm-leads","fm-social","fm-calendar","fm-ask"].includes(view);
     const children = [
       e("div",{key:"nav-label",style:S.sideLabel},"Navigation"),
       e("div",{key:"home",style:S.sideItem(view==="home"),onClick:()=>navTo("home")},"🏠 All Projects"),
@@ -5031,6 +5032,7 @@ function App() {
         e("span",null,"📬 Deal Leads"),
         leads.filter(l=>l.status==="New").length>0&&e("span",{style:{background:"var(--t-cyan)",color:"#fff",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99}},leads.filter(l=>l.status==="New").length)
       ),
+      e("div",{key:"offmarket",style:S.sideItem(view==="offmarket"),onClick:()=>{setActiveId(null);navTo("offmarket");}},"🎯 Off-Market Finder"),
       e("div",{key:"fm-label",style:{...S.sideLabel,marginTop:14,color:"var(--t-gold)"}},"✨ Foreman AI"),
       e("div",{key:"fm-leads",style:{...S.sideItem(view==="fm-leads"),justifyContent:"space-between"},onClick:()=>{setActiveId(null);navTo("fm-leads");}},
         e("span",null,"🏡 Seller Leads"),
@@ -5084,6 +5086,7 @@ function App() {
       {icon:"🏠",label:"Projects",v:"home"},
       {icon:"📋",label:"Mgmt",v:"management"},
       {icon:"📬",label:"Deals",v:"leads"},
+      {icon:"🎯",label:"Finder",v:"offmarket"},
       {icon:"🏡",label:"Sellers",v:"fm-leads"},
       {icon:"📅",label:"Calendar",v:"fm-calendar"},
       {icon:"✨",label:"Ask AI",v:"fm-ask"},
@@ -5093,7 +5096,7 @@ function App() {
         style:{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"8px 2px",cursor:"pointer",
           color:view===item.v?"var(--t-gold)":"var(--t-mute)",fontSize:9,fontWeight:view===item.v?700:400,gap:2},
         onClick:()=>{
-          if(item.v.indexOf("fm-")===0||item.v==="management"||item.v==="leads"){setActiveId(null);}
+          if(item.v.indexOf("fm-")===0||item.v==="management"||item.v==="leads"||item.v==="offmarket"){setActiveId(null);}
           if(item.v==="add-expense"&&!activeProject){navTo("add-project");return;}
           if(item.v==="add-expense"){view==="tasks"?openAddTask():view==="quotes"?openAddQuote():openAddExpense();return;}
           navTo(item.v);
@@ -7593,6 +7596,7 @@ function App() {
         view==="quotes"    ?QuotesView():
         view==="planning"  ?PlanningView():
         view==="leads"     ?LeadsView():
+        view==="offmarket" ?(window.OffMarket?e(window.OffMarket,{api,S,showToast}):e("div",{style:S.card},"The finder didn't load. Upload offmarket.js next to index.html, then reload.")):
         view==="fm-leads"    ?e(BF.Leads,{ctx:fm}):
         view==="fm-social"   ?e(BF.Social,{ctx:fm}):
         view==="fm-calendar" ?e(BF.Calendar,{ctx:fm}):
