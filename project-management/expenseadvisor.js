@@ -1,8 +1,21 @@
 // expenseadvisor.js — 💡 Expense Advisor. Runs only when you press a button. The app does the math; AI sorts expenses by area and gives advice (ExpenseAdvisor.gs).
 (function(root){
 "use strict";
-const MIX="Mixed or unclear";
-const PER_SQFT=["Flooring","Paint & drywall","Roof & exterior","Windows & doors","HVAC","Plumbing","Electrical","Demo & dumpster","Mixed or unclear"];
+const MIX="Mixed or unclear", WAIT="Not sorted yet", LABOR="General labor";
+// Obvious ones are sorted by their own words, with no AI. Two areas in one line, or none, goes to the AI.
+const WORDS=[["Kitchen",/kitchen|cabinet|counter ?top|backsplash|appliance|refrigerator|fridge|dishwasher|microwave|range hood/],["Bathrooms",/\bbath|vanit|toilet|shower|\btub\b/],["Flooring",/\bfloor(s|ing)?\b|\blvp\b|hardwood|carpet/],["Paint & drywall",/\bpaint|drywall|sheet ?rock|\bprimer\b/],["Roof & exterior",/\broof|shingle|siding|gutter/],["Windows & doors",/\bwindows?\b|\bdoors?\b/],["HVAC",/\bhvac\b|furnace|duct ?work|heat pump|air condition|\bac unit/],["Plumbing",/plumb|water heater|sewer/],["Electrical",/electric|wiring|recessed|light fixture/],["Foundation & structure",/foundation|waterproof|crawl ?space|structural|joist/],["Landscaping",/landscap|\bsod\b|mulch|\bfence|\btree/],["Demo & dumpster",/\bdemo\b|demolition|dumpster|junk|haul/],["Permits & fees",/permit/],["Insulation",/insulation/]];
+const BYCAT={"Utilities":"Utilities","Permits":"Permits & fees"};
+function rule(x){
+  if(BYCAT[x.category]) return BYCAT[x.category];
+  const t=String(x.description||"").toLowerCase(), hit=WORDS.filter(w=>w[1].test(t)).map(w=>w[0]);
+  if(hit.length===1) return hit[0]; if(hit.length) return "";
+  if(x.category==="Demo/Cleanup") return "Demo & dumpster";
+  return x.category==="Labor"&&/\b(labou?r|pay|payment|paid|invoice|phase|deposit|draw|balance)\b/.test(t)?LABOR:"";
+}
+// Order: your fix, then the AI's area, then the words. The words also rescue anything the AI called unclear.
+function areaOf(k,x,saved,fixed){ const s=saved[k]; if(s&&(s!==MIX||(fixed||{})[k])) return s; return rule(x)||s||WAIT; }
+const resolve=(pid,l,saved,fixed)=>{ const m={}; l.forEach(x=>{ const k=keyOf(pid,x); m[k]=areaOf(k,x,saved,fixed); }); return m; };
+const PER_SQFT=["Flooring","Paint & drywall","Roof & exterior","Windows & doors","HVAC","Plumbing","Electrical","Demo & dumpster","Insulation","General labor","Mixed or unclear"];
 const n0=v=>{ const x=parseFloat(String(v==null?"":v).replace(/[$,\s]/g,"")); return isNaN(x)?0:x; };
 const isSold=p=>/Sold/.test(p.description||""), isGeneral=p=>/No budget/.test(p.description||"");
 const keyOf=(pid,x)=>pid+"|"+x.id;
@@ -13,7 +26,7 @@ const round=o=>{ const r={}; Object.keys(o).sort((a,b)=>o[b]-o[a]).forEach(k=>{ 
 function totals(pid,expenses,areas,rehabCats){
   const rehab=expenses.filter(x=>rehabCats.includes(x.category)), byArea={}, byVendor={}, byCat={};
   expenses.forEach(x=>add(byCat,x.category||"Other",n0(x.amount)));
-  rehab.forEach(x=>{ add(byArea,areas[keyOf(pid,x)]||MIX,n0(x.amount)); add(byVendor,String(x.vendor||"").trim()||"No vendor",n0(x.amount)); });
+  rehab.forEach(x=>{ add(byArea,areas[keyOf(pid,x)]||WAIT,n0(x.amount)); add(byVendor,String(x.vendor||"").trim()||"No vendor",n0(x.amount)); });
   return {spent:rehab.reduce((s,x)=>s+n0(x.amount),0),byArea:round(byArea),byVendor:round(byVendor),byCat:round(byCat),rehab};
 }
 // Same vendor and amount within 3 days: worth a look, not proof of a mistake.
@@ -32,14 +45,14 @@ function history(list,house){
   const out={}; Object.keys(by).forEach(a=>{ const l=by[a]; out[a]={avg:Math.round(l.reduce((s,x)=>s+x.v,0)/l.length),n:l.length,scaled:l.every(x=>x.how)?l[0].how:""}; });
   return out;
 }
-const Logic={totals,twins,history,keyOf,n0};
+const Logic={rule,areaOf,resolve,totals,twins,history,keyOf,n0};
 if(typeof module!=="undefined"&&module.exports){ module.exports=Logic; return; }
 
 const h=React.createElement,{useState,useEffect}=React;
 const $=v=>v==null?"—":(v<0?"-$":"$")+Math.abs(Math.round(v)).toLocaleString("en-US");
 const setup=m=>/Unknown action|not defined/i.test(m||"");
 const NOTE="💡 Save: ";
-const DEFAULT_AREAS=["Kitchen","Bathrooms","Flooring","Paint & drywall","Electrical","Plumbing","HVAC","Demo & dumpster","Permits & fees","Landscaping"];
+const DEFAULT_AREAS=["General labor","Kitchen","Bathrooms","Flooring","Paint & drywall","Electrical","Plumbing","HVAC","Demo & dumpster","Permits & fees","Landscaping"];
 
 function ExpenseAdvisor({api,S,showToast,projects,rehabCats,changeOrders,startId}){
   const real=projects.filter(p=>!isGeneral(p)), active=real.filter(p=>!isSold(p));
@@ -57,9 +70,9 @@ function ExpenseAdvisor({api,S,showToast,projects,rehabCats,changeOrders,startId
   // sort only expenses that have no area yet
   const sortAll=async(ids,got)=>{
     let known=Object.assign({},st.areas); const todo=[];
-    ids.forEach(id=>got[id].forEach(x=>{ const k=keyOf(id,x); if(rehabCats.includes(x.category)&&!known[k]) todo.push({k,t:[x.description,x.vendor,x.category,x.notes].filter(Boolean).join(" | ").slice(0,220)}); }));
-    for(let i=0;i<todo.length;i+=100){ setBusy("Sorting expenses by area… "+Math.min(i+100,todo.length)+" of "+todo.length); const r=await api("ea.sort",{rows:todo.slice(i,i+100)},0); known=Object.assign(known,r.areas||{}); setSt(o=>Object.assign({},o,{areas:Object.assign({},o.areas,r.areas||{})})); }
-    return known;
+    ids.forEach(id=>got[id].forEach(x=>{ const k=keyOf(id,x); if(rehabCats.includes(x.category)&&areaOf(k,x,known,st.fixed)===WAIT) todo.push({k,t:[x.description,x.vendor,x.category,x.notes].filter(Boolean).join(" | ").slice(0,220)}); }));
+    for(let i=0;i<todo.length;i+=60){ setBusy("Sorting the unclear ones with AI… "+i+" of "+todo.length+" done"); const r=await api("ea.sort",{rows:todo.slice(i,i+60)},0); known=Object.assign(known,r.areas||{}); setSt(o=>Object.assign({},o,{areas:Object.assign({},o.areas,r.areas||{})})); }
+    const out={}; ids.forEach(id=>Object.assign(out,resolve(id,got[id],known,st.fixed))); return out;
   };
   const tomorrow=()=>{ const d=new Date(); d.setDate(d.getDate()+1); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
   const tipLine=t=>NOTE+(t.title+". "+t.todo+(t.high?" (AI estimate: "+$(t.low||0)+" to "+$(t.high)+")":"")).slice(0,300);
@@ -99,12 +112,12 @@ function ExpenseAdvisor({api,S,showToast,projects,rehabCats,changeOrders,startId
       const known=learnIds.length?await sortAll(learnIds,got):{};
       const hist=history(learnIds.map(id=>Object.assign({byArea:totals(id,got[id],known,rehabCats).byArea},(st.facts||{})[id]||{})),house);
       setBusy("Building the budget…");
-      const r=await api("ea.plan",{project:{name:house.name.trim()},data:{house:{sqft:n0(house.sqft)||null,bathrooms:n0(house.baths)||null,finishLevel:house.level,maxBudget:n0(house.max)||null,notes:house.notes.slice(0,1500)},areas:st.list.filter(a=>areas.includes(a)).map(a=>({area:a,pastAverage:hist[a]?hist[a].avg:null,projects:hist[a]?hist[a].n:0,adjusted:hist[a]?hist[a].scaled||"not adjusted for size":""}))}},0);
+      const r=await api("ea.plan",{project:{name:house.name.trim()},data:{house:{sqft:n0(house.sqft)||null,bathrooms:n0(house.baths)||null,finishLevel:house.level,pastSpendingNotSorted:hist[MIX]?hist[MIX].avg:null,maxBudget:n0(house.max)||null,notes:house.notes.slice(0,1500)},areas:st.list.filter(a=>areas.includes(a)).map(a=>({area:a,pastAverage:hist[a]?hist[a].avg:null,projects:hist[a]?hist[a].n:0,adjusted:hist[a]?hist[a].scaled||"not adjusted for size":""}))}},0);
       setSt(o=>Object.assign({},o,{runs:[r.run].concat(o.runs)})); showToast("Budget is ready");
     }catch(x){ setErr(x.message||"error"); }
     setBusy("");
   };
-  const fix=async(k,area)=>{ const old=st.areas[k]; setSt(o=>Object.assign({},o,{areas:Object.assign({},o.areas,{[k]:area})})); try{ await api("ea.setArea",{key:k,area},0); }catch(x){ setSt(o=>Object.assign({},o,{areas:Object.assign({},o.areas,{[k]:old})})); showToast("Couldn't save it: "+x.message,"error"); } };
+  const fix=async(k,area)=>{ const old=st.areas[k], was=(st.fixed||{})[k]; setSt(o=>Object.assign({},o,{areas:Object.assign({},o.areas,{[k]:area}),fixed:Object.assign({},o.fixed,{[k]:1})})); try{ await api("ea.setArea",{key:k,area},0); }catch(x){ setSt(o=>Object.assign({},o,{areas:Object.assign({},o.areas,{[k]:old}),fixed:Object.assign({},o.fixed,{[k]:was})})); showToast("Couldn't save it: "+x.message,"error"); } };
   const fact=(id,f,v)=>{ const facts=Object.assign({},st.facts,{[id]:Object.assign({},(st.facts||{})[id],{[f]:v})}); setSt(o=>Object.assign({},o,{facts})); return facts; };
   const saveFacts=()=>api("ea.facts",{facts:st.facts},0).catch(x=>showToast("Couldn't save: "+x.message,"error"));
   const remove=async r=>{ if(!window.confirm("Delete this saved result?")) return; try{ await api("ea.remove",{id:r.id},0); setSt(o=>Object.assign({},o,{runs:o.runs.filter(x=>x.id!==r.id)})); }catch(x){ showToast(x.message,"error"); } };
@@ -128,20 +141,21 @@ function ExpenseAdvisor({api,S,showToast,projects,rehabCats,changeOrders,startId
       h("div",{style:{display:"flex",gap:10,alignItems:"center",marginTop:10,flexWrap:"wrap"}},h("span",{style:{fontSize:12,fontWeight:700,color:t.when==="now"?"var(--t-amber)":"var(--t-cyan)"}},t.when==="now"?"This project":"Next project"),h("button",{style:Object.assign({},small("ghost"),{marginLeft:"auto"}),disabled:!!busy,onClick:send([tipLine(t)],r.project)},"Add to briefing")))),
     r.facts&&(r.facts.twins||[]).length>0&&card("tw",H("Possible double entries"),h("div",{style:Object.assign({},muted,{marginBottom:6})},"Same vendor and same amount within 3 days. Check them in Expenses. They may be real."),r.facts.twins.map((x,i)=>h("div",{key:i,style:{fontSize:13,color:"var(--t-ink3)",padding:"5px 0",borderTop:"1px solid var(--t-line)"}},x.vendor+", "+$(x.amount)+": "+x.d1+(x.d1===x.d2?" (twice)":" and "+x.d2)))));
 
-  const Areas=()=>{ const l=data[pid]; if(!l||!st) return null; const t=totals(pid,l,st.areas,rehabCats), top=Math.max(1,...Object.values(t.byArea)); if(!t.rehab.length) return null;
-    return card("areas",H("Where the rehab money went"),h("div",{style:Object.assign({},muted,{marginBottom:8})},"AI sorted these. Tap an area to check it and fix any mistakes. Your fixes are kept."),
+  const Areas=()=>{ const l=data[pid]; if(!l||!st||busy) return null; const m=resolve(pid,l,st.areas,st.fixed), t=totals(pid,l,m,rehabCats), top=Math.max(1,...Object.values(t.byArea)); if(!t.rehab.length) return null;
+    return card("areas",H("Where the rehab money went"),h("div",{style:Object.assign({},muted,{marginBottom:8})},"Sorted by the words in each expense, and by AI when those aren't clear. Tap an area to check it and fix any mistakes. Your fixes are kept."),
       Object.keys(t.byArea).map(a=>h("div",{key:a,style:{borderTop:"1px solid var(--t-line)"}},
         h("button",{"aria-expanded":openArea===a,onClick:()=>setOpenArea(openArea===a?"":a),style:{width:"100%",background:"none",border:"none",padding:"9px 0",textAlign:"left",color:"inherit"}},
           h("div",{style:{display:"flex",justifyContent:"space-between",fontSize:13.5,color:"var(--t-ink)"}},h("span",null,a),h("b",null,$(t.byArea[a])+"  "+Math.round(t.byArea[a]/(t.spent||1)*100)+"%")),
-          h("div",{style:{height:5,borderRadius:9,background:"var(--t-inset)",marginTop:5}},h("div",{style:{height:5,borderRadius:9,background:a===MIX?"#6b7280":"var(--t-gold)",width:Math.max(0,t.byArea[a]/top*100)+"%"}}))),
-        openArea===a&&t.rehab.filter(x=>(st.areas[keyOf(pid,x)]||MIX)===a).sort((x,y)=>n0(y.amount)-n0(x.amount)).map(x=>h("div",{key:x.id,"data-testid":"ea-line",style:{display:"flex",gap:10,alignItems:"center",padding:"6px 0",flexWrap:"wrap"}},h("span",{style:{flex:"1 1 180px",minWidth:0,fontSize:12.5,color:"var(--t-ink3)",overflowWrap:"anywhere"}},[x.description,x.vendor].filter(Boolean).join(", ")),h("b",{style:{fontSize:12.5}},$(n0(x.amount))),
-          h("select",{"aria-label":"Area for "+(x.description||"expense"),style:Object.assign({},S.input,{width:"auto",padding:"5px 8px",fontSize:12}),value:a,onChange:ev=>fix(keyOf(pid,x),ev.target.value)},st.list.map(o=>h("option",{key:o,value:o},o)))))))); };
+          h("div",{style:{height:5,borderRadius:9,background:"var(--t-inset)",marginTop:5}},h("div",{style:{height:5,borderRadius:9,background:a===MIX||a===WAIT?"#6b7280":"var(--t-gold)",width:Math.max(0,t.byArea[a]/top*100)+"%"}}))),
+        openArea===a&&t.rehab.filter(x=>m[keyOf(pid,x)]===a).sort((x,y)=>n0(y.amount)-n0(x.amount)).map(x=>h("div",{key:x.id,"data-testid":"ea-line",style:{display:"flex",gap:10,alignItems:"center",padding:"6px 0",flexWrap:"wrap"}},h("span",{style:{flex:"1 1 180px",minWidth:0,fontSize:12.5,color:"var(--t-ink3)",overflowWrap:"anywhere"}},[x.description,x.vendor].filter(Boolean).join(", ")),h("b",{style:{fontSize:12.5}},$(n0(x.amount))),
+          h("select",{"aria-label":"Area for "+(x.description||"expense"),style:Object.assign({},S.input,{width:"auto",padding:"5px 8px",fontSize:12}),value:a,onChange:ev=>fix(keyOf(pid,x),ev.target.value)},(a===WAIT?[WAIT]:[]).concat(st.list).map(o=>h("option",{key:o,value:o},o)))))))); };
 
   const Plan=r=>{ const ok=r.rows.filter(x=>x.target!=null), sum=k=>ok.reduce((s,x)=>s+x[k],0), base=sum("target"), cont=Math.round(base*0.1), tot=base+cont, max=n0(r.input&&r.input.maxBudget), baths=n0(r.input&&r.input.bathrooms), get=a=>ok.find(x=>x.area===a), K=get("Kitchen"), B=get("Bathrooms");
     const cell={padding:"8px 8px",borderTop:"1px solid var(--t-line)",fontSize:13,verticalAlign:"top"}, num=Object.assign({},cell,{textAlign:"right",whiteSpace:"nowrap"});
     const line=NOTE+"Budget for "+r.project+": "+$(tot)+" total"+(K?", kitchen "+$(K.target):"")+(B?", bathrooms "+$(B.target):"")+", with 10% set aside for surprises.";
     return h("div",{key:r.id,"data-testid":"ea-plan"},card("p",h("div",{style:{display:"flex",justifyContent:"space-between",gap:10,alignItems:"flex-start"}},h("div",null,H("Budget: "+r.project),h("div",{style:muted},[when(r),r.input&&r.input.sqft&&r.input.sqft.toLocaleString()+" sqft",baths&&baths+" bath",r.input&&r.input.finishLevel].filter(Boolean).join(" · "))),del(r)),
       h("div",{style:{fontSize:26,fontWeight:900,margin:"10px 0 2px",color:"var(--t-gold)"}},$(tot)),h("div",{style:muted},"Range "+$(sum("low")*1.1)+" to "+$(sum("high")*1.1)+(max?". Your limit is "+$(max)+", so this is "+(tot>max?$(tot-max)+" over":$(max-tot)+" under")+".":"")),
+      r.input&&r.input.pastSpendingNotSorted>0&&h("div",{style:{fontSize:13,color:"var(--t-amber)",marginTop:6,lineHeight:1.5}},"Not included: your past projects also had about "+$(r.input.pastSpendingNotSorted)+" in Mixed or unclear. Sort those under Cut costs for a better budget."),
       h("div",{style:{overflowX:"auto",marginTop:12}},h("table",{style:{width:"100%",borderCollapse:"collapse",color:"var(--t-ink2)"}},h("thead",null,h("tr",null,["Area","Spend up to","Range","You paid before"].map((x,i)=>h("th",{key:x,style:{textAlign:i?"right":"left",fontSize:11.5,color:"var(--t-sub)",padding:"4px 8px",whiteSpace:"nowrap"}},x)))),
         h("tbody",null,r.rows.map(x=>h("tr",{key:x.area},h("td",{style:cell},h("b",{style:ink},x.area),x.note&&h("div",{style:{fontSize:12,color:"var(--t-sub)",marginTop:2,minWidth:150}},x.note)),h("td",{style:num},h("b",{style:ink},$(x.target)),x.area==="Bathrooms"&&baths>1&&x.target!=null&&h("div",{style:{fontSize:11.5,color:"var(--t-sub)"}},$(x.target/baths)+" each")),h("td",{style:num},x.low==null?"—":$(x.low)+" to "+$(x.high)),h("td",{style:num},x.past!=null?h("span",null,$(x.past),h("div",{style:{fontSize:11.5,color:"var(--t-sub)"}},x.n+" project"+(x.n===1?"":"s"))):h("span",{style:{fontSize:12,color:"var(--t-amber)"}},"AI guess")))),
           h("tr",null,h("td",{style:cell},"Set aside for surprises (10%)"),h("td",{style:num},$(cont)),h("td",{style:num}),h("td",{style:num}))))),
