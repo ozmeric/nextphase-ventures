@@ -217,8 +217,35 @@ async function areaClasses(k){
   const d=await gisGet(A,"/query",{where:"1=1",outFields:A.cls,returnDistinctValues:"true",returnGeometry:"false",orderByFields:A.cls});
   return (d.features||[]).map(f=>f.attributes[A.cls]).filter(Boolean);
 }
-async function areaPull(k,opt,onProgress){
-  const A=AREAS[k]; let where,fields,map,oid="OBJECTID";
+/* Zip codes for houses whose county record has none: find the house's spot on the Census Bureau's zip map. */
+const ZIPMAP={name:"The Census zip map",url:"https://tigerweb.geo.census.gov/arcgis/rest/services/Census2020/tigerWMS_Census2020/MapServer/84"};
+let zipShapes=null;
+async function loadZips(){
+  if(zipShapes) return zipShapes;
+  const d=await gisGet(ZIPMAP,"/query",{where:"1=1",geometry:"-77.95,37.15,-77.15,37.80",geometryType:"esriGeometryEnvelope",inSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:"ZCTA5",returnGeometry:"true",outSR:"4326",maxAllowableOffset:"0.0001"});
+  const z=(d.features||[]).filter(f=>f.geometry&&f.geometry.rings&&f.attributes.ZCTA5).map(f=>{ const pts=[].concat(...f.geometry.rings), xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]), lo=a=>a.reduce((m,v)=>v<m?v:m,Infinity), hi=a=>a.reduce((m,v)=>v>m?v:m,-Infinity);
+    return {zip:String(f.attributes.ZCTA5),rings:f.geometry.rings,box:[lo(xs),lo(ys),hi(xs),hi(ys)]}; });
+  if(!z.length) throw new Error("The Census zip map came back empty.");
+  return zipShapes=z;
+}
+function zipAt(x,y,shapes){
+  for(const z of shapes){
+    if(x<z.box[0]||x>z.box[2]||y<z.box[1]||y>z.box[3]) continue;
+    let inside=false;   // even-odd across all rings, so holes count as outside
+    for(const g of z.rings) for(let i=0,j=g.length-1;i<g.length;j=i++) if((g[i][1]>y)!==(g[j][1]>y)&&x<(g[j][0]-g[i][0])*(y-g[i][1])/(g[j][1]-g[i][1])+g[i][0]) inside=!inside;
+    if(inside) return z.zip;
+  }
+  return "";
+}
+function spot(f){
+  if(f.centroid&&isFinite(f.centroid.x)) return [f.centroid.x,f.centroid.y];
+  const g=f.geometry&&f.geometry.rings&&f.geometry.rings[0]; if(!g||!g.length) return null;
+  const xs=g.map(p=>p[0]), ys=g.map(p=>p[1]); return [(Math.min(...xs)+Math.max(...xs))/2,(Math.min(...ys)+Math.max(...ys))/2];
+}
+const zipOf=p=>/^\d{5}$/.test(p.zip||"")?p.zip:"";
+
+async function areaPull(k,opt,onProgress,onNote){
+  const A=AREAS[k]; let where,fields,map,oid="OBJECTID",needZip=k==="rva";
   if(k==="chf"){
     const meta=await gisGet(A,"",{}), m=mapCols(meta.fields||[],CHF_COLS);
     const gone=["oid","address","assessed","beds"].filter(x=>!m[x]);
@@ -226,15 +253,19 @@ async function areaPull(k,opt,onProgress){
     const isNum=f=>/Integer|Double|Single/.test(f.type||"");
     where=isNum(m.assessed)?m.assessed.name+">="+opt.min+" AND "+m.assessed.name+"<="+opt.max:"1=1";
     if(isNum(m.beds)) where+=" AND "+m.beds.name+">0";
-    oid=m.oid.name; fields=Object.keys(m).map(x=>m[x].name).filter((x,i,l)=>l.indexOf(x)===i).join(","); map=a=>fromChesterfield(a,m);
+    needZip=!m.zip; oid=m.oid.name; fields=Object.keys(m).map(x=>m[x].name).filter((x,i,l)=>l.indexOf(x)===i).join(","); map=a=>fromChesterfield(a,m);
   }else{
     where=A.where(opt.min,opt.max)+" AND "+A.cls+" IN ("+opt.classes.map(c=>"'"+c.replace(/'/g,"''")+"'").join(",")+")"; fields=A.fields; map=A.map;
   }
+  let shapes=null, shape=false;
+  if(needZip) try{ shapes=await loadZips(); }catch(x){ if(onNote) onNote("Zip codes for "+A.name+" couldn't be loaded, so those houses have none. "+x.message); }
   let last=-1; const out=[];
   for(let page=0;page<120;page++){
-    const d=await gisGet(A,"/query",{where:oid+">"+last+" AND "+where,outFields:fields,returnGeometry:"false",orderByFields:oid,resultRecordCount:"2000"});
+    const ask=()=>gisGet(A,"/query",Object.assign({where:oid+">"+last+" AND "+where,outFields:fields,returnGeometry:"false",orderByFields:oid,resultRecordCount:"2000"},!shapes?{}:shape?{returnGeometry:"true",outSR:"4326",geometryPrecision:"5"}:{returnCentroid:"true",outSR:"4326"}));
+    let d=await ask();
+    if(shapes&&!shape&&(d.features||[]).length&&!d.features.some(f=>f.centroid)){ shape=true; d=await ask(); }   // this service doesn't send center points, so ask for outlines
     const fs=d.features||[]; if(!fs.length) break;
-    fs.forEach(f=>out.push(map(f.attributes))); last=fs[fs.length-1].attributes[oid]; onProgress(out.length);
+    fs.forEach(f=>{ const p=map(f.attributes), at=shapes&&!p.zip&&spot(f); if(at){ p.zip=zipAt(at[0],at[1],shapes); p.zipEst=!!p.zip; } out.push(p); }); last=fs[fs.length-1].attributes[oid]; onProgress(out.length);
     if(fs.length<2000&&!d.exceededTransferLimit) break;
   }
   const seen={};
@@ -243,7 +274,7 @@ async function areaPull(k,opt,onProgress){
 
 /* Letter + exports */
 const nice = s => String(s||"").toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase()).replace(/\b(Llc|Po|Nw|Ne|Sw|Se)\b/g,c=>c.toUpperCase());
-const fullAddr = p => [nice(p.address),nice(p.city),[p.state,p.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+const fullAddr = p => [nice(p.address),nice(p.city),[p.state,p.zipEst?"":p.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
 function letter(p, me){
   const street=nice(p.address), who=me&&me.name||"[YOUR NAME]", ph=me&&me.phone||"[PHONE]";
   return ["Hello,","",
@@ -256,13 +287,13 @@ function letter(p, me){
 }
 const cell = v => { v=String(v==null?"":v); if(/^[=+\-@]/.test(v)) v="'"+v; return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
 function toCSV(list,set){
-  const H=["Owner","Mailing Address","Mailing City","Mailing State","Mailing Zip","Property Address","Property City","Parcel","Score","Why","ARV (rough unless checked)","Repairs","Opening Offer","Max Offer","Plan","Status"];
-  return [H.join(",")].concat(list.map(p=>{ const o=offer(p,set,p.strategy); return [p.owner||"Property Owner",p.mail,p.mailCity,p.mailState,p.mailZip,p.address,p.city,p.pin,p.score,(p.reasons||[]).map(r=>r.txt).join("; "),o.arv,o.rehab,o.open,o.max,p.strategy==="assign"?"Assign":"NPV buys",p.status||""].map(cell).join(","); })).join("\r\n");
+  const H=["Owner","Mailing Address","Mailing City","Mailing State","Mailing Zip","Property Address","Property City","Property Zip","Parcel","Score","Why","ARV (rough unless checked)","Repairs","Opening Offer","Max Offer","Plan","Status"];
+  return [H.join(",")].concat(list.map(p=>{ const o=offer(p,set,p.strategy); return [p.owner||"Property Owner",p.mail,p.mailCity,p.mailState,p.mailZip,p.address,p.city,p.zip,p.pin,p.score,(p.reasons||[]).map(r=>r.txt).join("; "),o.arv,o.rehab,o.open,o.max,p.strategy==="assign"?"Assign":"NPV buys",p.status||""].map(cell).join(","); })).join("\r\n");
 }
 // Contracts assigned (or being assigned) in the last 12 months — Virginia license check
 const assignCount = (leads,now) => leads.filter(l=>l.strategy==="assign"&&l.contractAt&&((now||Date.now())-new Date(l.contractAt).getTime())<365*864e5).length;
 
-const Logic={num,normAddr,absentee,isEstate,isCompany,isPublic,score,offer,finish,rank,parseCSV,fromCSV,fromRVA,fromHenrico,fromChesterfield,mapCols,CHF_COLS,mailLines,areaPull,areaClasses,homeClass,letter,toCSV,assignCount,DEFAULTS};
+const Logic={num,normAddr,absentee,isEstate,isCompany,isPublic,score,offer,finish,rank,parseCSV,fromCSV,fromRVA,fromHenrico,fromChesterfield,mapCols,CHF_COLS,mailLines,areaPull,areaClasses,zipAt,spot,homeClass,letter,toCSV,assignCount,DEFAULTS};
 if(typeof module!=="undefined"&&module.exports){ module.exports=Logic; return; }
 
 /* ───────────── SCREEN ───────────── */
@@ -283,7 +314,7 @@ function OffMarket({api,S,showToast}){
   const [sync,setSync]=useState("loading");     // loading | on | off
   const [syncMsg,setSyncMsg]=useState("");
   const [busy,setBusy]=useState(""), [err,setErr]=useState("");
-  const [src,setSrc]=useState("areas"), [areas,setAreas]=useState(()=>LS.get("areas",["rva","henrico","chf"])), [areaF,setAreaF]=useState(""), [help,setHelp]=useState(()=>LS.get("help",window.innerWidth>768)), [min,setMin]=useState("100000"), [max,setMax]=useState("350000");
+  const [src,setSrc]=useState("areas"), [areas,setAreas]=useState(()=>LS.get("areas",["rva","henrico","chf"])), [areaF,setAreaF]=useState(""), [zipF,setZipF]=useState([]), [zipL,setZipL]=useState([]), [zipOpen,setZipOpen]=useState(false), [help,setHelp]=useState(()=>LS.get("help",window.innerWidth>768)), [min,setMin]=useState("100000"), [max,setMax]=useState("350000");
   const [classes,setClasses]=useState({}), [picked,setPicked]=useState({}), [showCls,setShowCls]=useState(false);
   const [flags,setFlags]=useState({});
   const [noCo,setNoCo]=useState(true), [onlyAbs,setOnlyAbs]=useState(false), [limit,setLimit]=useState(25), [q,setQ]=useState("");
@@ -316,7 +347,8 @@ function OffMarket({api,S,showToast}){
   };
   const edit=(id,ch,now)=>{ patch(id,Object.assign({_dirty:true,updatedAt:new Date().toISOString()},ch)); clearTimeout(timers.current[id]); timers.current[id]=setTimeout(()=>push(id),now?0:900); };
 
-  const setResults=(list,label,note)=>{ const r={list:rank(list),label,note,at:new Date().toISOString(),total:list.length}; CACHE=r; setRes(r); { const n={}; LS.set("results",Object.assign({},r,{list:r.list.filter(p=>(n[p.src]=(n[p.src]||0)+1)<=200)})); } setAreaF(""); setLimit(25); setOpen(null); };
+  const setResults=(list,label,note)=>{ const r={list:rank(list),label,note,at:new Date().toISOString(),total:list.length}; CACHE=r; setRes(r); { const keepTop=perZip=>{ const n={}, z={}; return LS.set("results",Object.assign({},r,{list:r.list.filter(p=>{ const a=(n[p.src]=(n[p.src]||0)+1)<=200, k=zipOf(p), b=k&&(z[k]=(z[k]||0)+1)<=perZip; return a||b; })})); }; keepTop(30)||keepTop(0); }
+    setAreaF(""); setZipOpen(false); setZipF(f=>f.filter(z=>r.list.some(p=>zipOf(p)===z))); setLimit(25); setOpen(null); };
 
   const loadClasses=async k=>{ if(classes[k]) return picked[k]||[]; const c=await areaClasses(k), p=c.filter(homeClass); setClasses(o=>Object.assign({},o,{[k]:c})); setPicked(o=>Object.assign({},o,{[k]:p})); return p; };
   const toggleArea=k=>{ const a=areas.includes(k)?areas.filter(x=>x!==k):areas.concat(k); setAreas(a); LS.set("areas",a); setErr(""); };
@@ -324,19 +356,19 @@ function OffMarket({api,S,showToast}){
     setErr(""); const lo=num(min)||0, hi=num(max)||99999999;
     if(lo>hi){ setErr("The lowest value is higher than the highest value."); return; }
     if(!areas.length){ setErr("Pick at least one area."); return; }
-    let all=[]; const bad=[], done=[];
+    let all=[]; const bad=[], done=[], notes=[];
     for(const k of ["rva","henrico","chf"].filter(x=>areas.includes(x))){
       const nm=AREAS[k].name;
       try{
         setBusy("Searching "+nm+"…");
         const p=AREAS[k].cls?await loadClasses(k):[];
         if(AREAS[k].cls&&!p.length){ setShowCls(true); throw new Error(nm+": pick at least one property type, then search again."); }
-        const list=await areaPull(k,{min:lo,max:hi,classes:p},n=>setBusy("Searching "+nm+"… "+n.toLocaleString()));
+        const list=await areaPull(k,{min:lo,max:hi,classes:p},n=>setBusy("Searching "+nm+"… "+n.toLocaleString()),t=>notes.push(t));
         if(list.length){ all=all.concat(list); done.push(nm); } else bad.push(nm+" returned no houses in that range.");
       }catch(x){ bad.push(x.message); }
     }
     setBusy(""); if(bad.length) setErr(bad.join(" "));
-    if(all.length) setResults(all,done.join(", "),"");
+    if(all.length) setResults(all,done.join(", "),notes.join(" "));
   };
   const importFile=async f=>{
     if(!f) return; setErr("");
@@ -350,7 +382,9 @@ function OffMarket({api,S,showToast}){
   };
 
   const savedIds=useMemo(()=>{ const m={}; saved.forEach(l=>m[l.id]=1); return m; },[saved]);
-  const shown=useMemo(()=>!res?[]:res.list.filter(p=>!savedIds[p.id]&&!skip[p.id]&&!(noCo&&p.company)&&!(onlyAbs&&p.absentee!=="yes")&&!(areaF&&p.src!==areaF)&&(!q||up([p.address,p.owner,p.hood,p.zip].join(" ")).includes(up(q)))),[res,savedIds,skip,noCo,onlyAbs,q,areaF]);
+  const shownAll=useMemo(()=>!res?[]:res.list.filter(p=>!savedIds[p.id]&&!skip[p.id]&&!(noCo&&p.company)&&!(onlyAbs&&p.absentee!=="yes")&&!(areaF&&p.src!==areaF)&&(!q||up([p.address,p.owner,p.hood,p.zip].join(" ")).includes(up(q)))),[res,savedIds,skip,noCo,onlyAbs,q,areaF]);
+  const byZip=(list,f)=>f.length?list.filter(p=>f.includes(zipOf(p)||"none")):list;
+  const shown=useMemo(()=>byZip(shownAll,zipF),[shownAll,zipF]);
   const save=(p,strategy)=>{ const l=Object.assign({},p,{strategy,status:"New",notes:"",savedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),_dirty:true}); keep([l].concat(savedRef.current)); push(l.id); showToast("Saved to your leads"); };
   const doSkip=p=>{ const s=Object.assign({},skip,{[p.id]:1}); setSkip(s); LS.set("skip",s); };
   const remove=async l=>{ if(!window.confirm("Remove "+nice(l.address)+" from your leads?")) return;
@@ -365,7 +399,7 @@ function OffMarket({api,S,showToast}){
   /* pieces */
   const muted={fontSize:12,color:"var(--t-sub)",lineHeight:1.5};
   const small=v=>Object.assign({},S.btn(v),{fontSize:12,padding:"9px 14px"});
-  const tabBtn=(id,t)=>h("button",{key:id,role:"tab","aria-selected":tab===id,onClick:()=>setTab(id),style:{padding:"10px 16px",background:"transparent",border:"none",borderBottom:"2px solid "+(tab===id?"var(--t-gold)":"transparent"),color:tab===id?"var(--t-ink)":"var(--t-sub)",fontWeight:700,fontSize:13}},t);
+  const tabBtn=(id,t)=>h("button",{key:id,role:"tab","aria-selected":tab===id,onClick:()=>{setTab(id);setZipOpen(false);},style:{padding:"10px 16px",background:"transparent",border:"none",borderBottom:"2px solid "+(tab===id?"var(--t-gold)":"transparent"),color:tab===id?"var(--t-ink)":"var(--t-sub)",fontWeight:700,fontSize:13}},t);
   const fld=(label,val,on,ph,mode)=>h("label",{style:{display:"block",minWidth:0}},h("span",{style:S.label},label),h("input",{style:S.input,value:val==null?"":val,placeholder:ph||"",inputMode:mode||"numeric",onChange:ev=>on(ev.target.value)}));
   const chk=(label,val,on)=>h("label",{style:{display:"inline-flex",alignItems:"center",gap:7,fontSize:13,color:"var(--t-ink3)",cursor:"pointer",padding:"6px 0"}},h("input",{type:"checkbox",checked:!!val,onChange:ev=>on(ev.target.checked),style:{width:16,height:16,accentColor:"#d4a017"}}),label);
   const warn=(k,txt,clr)=>h("div",{key:k,style:{background:__ta(clr||"var(--t-amber)","1a"),border:"1px solid "+__ta(clr||"var(--t-amber)","55"),borderRadius:8,padding:"10px 14px",fontSize:13,color:"var(--t-ink2)",lineHeight:1.5,marginBottom:14}},txt);
@@ -403,6 +437,17 @@ function OffMarket({api,S,showToast}){
             h("div",{style:{display:"flex",gap:8,flexWrap:"wrap",marginTop:12}},h("button",{style:small(),onClick:()=>setLtr(p.id)},"Write letter"),h("button",{style:small("danger"),onClick:()=>remove(p)},"Remove")))));
   };
 
+  // Tick one or more zips. Counts follow the other filters.
+  const ZipFilter=(list,f,setF)=>{
+    const n={}; list.forEach(p=>{ const z=zipOf(p)||"none"; n[z]=(n[z]||0)+1; }); f.forEach(z=>{ n[z]=n[z]||0; });
+    const zips=Object.keys(n).sort((a,b)=>a==="none"?1:b==="none"?-1:a<b?-1:1), name=z=>z==="none"?"No zip":z;
+    const label=!f.length?"All zip codes":f.length<=3?"Zip: "+f.slice().sort().map(name).join(", "):f.length+" zip codes";
+    return {button:h("button",{"aria-expanded":zipOpen,style:Object.assign({},small(f.length?"primary":"ghost")),onClick:()=>setZipOpen(!zipOpen)},label+(zipOpen?" ▲":" ▼")),
+      panel:zipOpen&&h("div",{role:"group","aria-label":"Zip codes",style:{background:"var(--t-inset)",border:"1px solid var(--t-line)",borderRadius:8,padding:"10px 14px",marginBottom:12}},
+        zips.length===1&&zips[0]==="none"?h("div",{style:muted},"These houses don't have zip codes yet. Press Find houses again to add them.")
+        :h("div",{style:{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(130px,1fr))",gap:"0 12px",maxHeight:240,overflowY:"auto"}},zips.map(z=>h("div",{key:z},chk(name(z)+" ("+n[z].toLocaleString()+")",f.includes(z),v=>{ setF(v?f.concat(z):f.filter(x=>x!==z)); setLimit(25); })))),
+        f.length>0&&h("button",{style:Object.assign({},small("ghost"),{marginTop:8}),onClick:()=>{setF([]);setLimit(25);}},"Show all zip codes"))};
+  };
   const areaList=useMemo(()=>res?Array.from(new Set(res.list.map(p=>p.src))).filter(x=>x!=="Imported list"):[],[res]);
   const B=(t,x)=>h("li",{style:{marginBottom:5}},h("b",{style:{color:"var(--t-ink)"}},t),x);
   const Pts=(t,n)=>h("div",{key:t,style:{display:"flex",justifyContent:"space-between",gap:12,padding:"6px 0",borderBottom:"1px solid var(--t-line)",fontSize:13,color:"var(--t-ink3)"}},h("span",null,t),h("b",{style:{color:"var(--t-ink)",whiteSpace:"nowrap"}},n));
@@ -419,10 +464,11 @@ function OffMarket({api,S,showToast}){
       h("div",{style:Object.assign({},muted,{marginTop:8})},"* Only from an imported list, such as PropStream. The county records don't have these. Scores stop at 100."),
       H("What each area's records include"),
       h("ul",{style:{paddingLeft:18,fontSize:13,color:"var(--t-ink3)",lineHeight:1.5}},B("Chesterfield: ","the most detail. Owner, mailing address, last sale, year built, size, beds and baths."),B("Henrico: ","mailing address and last sale, but no owner names. It can't spot estates or hide companies, so look up the owner before you mail."),B("Richmond: ","owner and mailing address, but no sale date, year built or size.")),
-      h("div",{style:Object.assign({},muted,{marginTop:4})},"Because the records differ, Chesterfield houses can score higher than the same kind of house elsewhere. Use the area filter to compare within one place."),
+      h("div",{style:Object.assign({},muted,{marginTop:4})},"Some records have no zip code, including all of Richmond's. Those zips are worked out from the house's location, so one near a zip border can be off. Because the records differ, Chesterfield houses can score higher than the same kind of house elsewhere. Use the area filter to compare within one place."),
       H("What it can't see"),
       h("div",{style:{fontSize:13,color:"var(--t-ink3)",lineHeight:1.5}},"Condition, mortgages, phone numbers, or whether a house is already listed. Check Zillow and Google Maps before you save a lead.")));
 
+  const zf=ZipFilter(shownAll,zipF,setZipF);
   const Find=()=>h("div",null,
     Help(),
     h("div",{style:Object.assign({},S.card,{marginBottom:16})},
@@ -447,17 +493,21 @@ function OffMarket({api,S,showToast}){
         shown.length>0&&h("button",{style:small("ghost"),onClick:()=>download(shown.slice(0,limit))},"Download these")),
       res.note&&h("div",{style:Object.assign({},muted,{marginBottom:8})},res.note),
       h("div",{style:{display:"flex",gap:16,flexWrap:"wrap",alignItems:"center",marginBottom:12}},h("input",{"aria-label":"Search results",style:Object.assign({},S.input,{maxWidth:240,padding:"8px 12px"}),placeholder:"Street, owner or zip",value:q,onChange:ev=>setQ(ev.target.value)}),chk("Hide companies",noCo,setNoCo),chk("Only absentee owners",onlyAbs,setOnlyAbs),
-        areaList.length>1&&h("select",{"aria-label":"Area",value:areaF,onChange:ev=>{setAreaF(ev.target.value);setLimit(25);},style:Object.assign({},S.input,{width:"auto",padding:"8px 12px"})},h("option",{value:""},"All areas"),areaList.map(a=>h("option",{key:a,value:a},a)))),
+        areaList.length>1&&h("select",{"aria-label":"Area",value:areaF,onChange:ev=>{setAreaF(ev.target.value);setLimit(25);},style:Object.assign({},S.input,{width:"auto",padding:"8px 12px"})},h("option",{value:""},"All areas"),areaList.map(a=>h("option",{key:a,value:a},a))),
+        zf.button), zf.panel,
       shown.slice(0,limit).map(p=>Row(p,false)),
       shown.length===0&&h("div",{style:Object.assign({},S.card,muted)},"Nothing left with these filters."),
       shown.length>limit&&h("button",{style:Object.assign({},S.btn("ghost"),{width:"100%"}),onClick:()=>setLimit(limit+25)},"Show 25 more")));
 
   const open_=l=>l.status!=="Closed"&&l.status!=="Dead";
-  const leadList=saved.filter(l=>stFilter==="All"?true:stFilter==="Open"?open_(l):l.status===stFilter);
+  const leadAll=saved.filter(l=>stFilter==="All"?true:stFilter==="Open"?open_(l):l.status===stFilter);
+  const leadList=byZip(leadAll,zipL), zl=ZipFilter(leadAll,zipL,setZipL);
   const Leads=()=>h("div",null,
     h("div",{style:{display:"flex",gap:6,flexWrap:"wrap",marginBottom:14,alignItems:"center"}},["Open","All"].concat(STATUSES).map(x=>{ const n=x==="All"?saved.length:x==="Open"?saved.filter(open_).length:saved.filter(l=>l.status===x).length; return h("button",{key:x,"aria-pressed":stFilter===x,onClick:()=>setStFilter(x),style:{padding:"7px 13px",borderRadius:99,fontSize:12,fontWeight:700,border:"1px solid "+(stFilter===x?"var(--t-gold)":"var(--t-line)"),background:"transparent",color:stFilter===x?"var(--t-gold)":"var(--t-sub)"}},x+" "+n); }),
+      saved.length>0&&zl.button,
       leadList.length>0&&h("button",{style:Object.assign({},small("ghost"),{marginLeft:"auto"}),onClick:()=>download(leadList)},"Download mailing list")),
-    leadList.length?leadList.map(p=>Row(p,true)):h("div",{style:Object.assign({},S.card,{textAlign:"center",padding:"36px 16px"})},h("div",{style:{fontWeight:700,color:"var(--t-ink)",marginBottom:6}},saved.length?"No leads with this status":"No saved leads yet"),h("div",{style:muted},"Open a house under Find and press Save lead.")));
+    zl.panel,
+    leadList.length?leadList.map(p=>Row(p,true)):h("div",{style:Object.assign({},S.card,{textAlign:"center",padding:"36px 16px"})},h("div",{style:{fontWeight:700,color:"var(--t-ink)",marginBottom:6}},saved.length?"No leads match these filters":"No saved leads yet"),h("div",{style:muted},"Open a house under Find and press Save lead.")));
 
   const Settings=()=>h("div",{style:Object.assign({},S.card,{marginBottom:16})},
     h("div",{style:{fontWeight:800,color:"var(--t-ink)",marginBottom:12}},"Offer settings (saved on this device)"),
