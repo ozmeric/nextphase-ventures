@@ -408,8 +408,9 @@ option{color:var(--t-ink2);background:var(--t-inset)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="./offmarket.js?v=2"></script>
+<script src="./offmarket.js?v=3"></script>
 <script src="./changeorders.js?v=2"></script>
+<script src="./expenseadvisor.js?v=1"></script>
 <script>
 //<![CDATA[
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -5032,7 +5033,7 @@ function App() {
   const Sidebar=()=>{
     const isMgmt = view==="management";
     const isProject = (p) => p.id===activeId&&!["home","management"].includes(view);
-    const inProj = !isMgmt&&activeProject&&!activeProject.description?.includes("No budget")&&!["home","management","vendors","finishes","briefing","leads","offmarket","fm-leads","fm-social","fm-calendar","fm-ask"].includes(view);
+    const inProj = !isMgmt&&activeProject&&!activeProject.description?.includes("No budget")&&!["home","management","vendors","finishes","briefing","leads","offmarket","advisor","fm-leads","fm-social","fm-calendar","fm-ask"].includes(view);
     const children = [
       e("div",{key:"nav-label",style:S.sideLabel},"Navigation"),
       e("div",{key:"home",style:S.sideItem(view==="home"),onClick:()=>navTo("home")},"🏠 All Projects"),
@@ -5047,6 +5048,7 @@ function App() {
         leads.filter(l=>l.status==="New").length>0&&e("span",{style:{background:"var(--t-cyan)",color:"#fff",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99}},leads.filter(l=>l.status==="New").length)
       ),
       e("div",{key:"offmarket",style:S.sideItem(view==="offmarket"),onClick:()=>{setActiveId(null);navTo("offmarket");}},"🎯 Off-Market Finder"),
+      e("div",{key:"advisor",style:S.sideItem(view==="advisor"),onClick:()=>{setActiveId(null);navTo("advisor");}},"💡 Expense Advisor"),
       e("div",{key:"fm-label",style:{...S.sideLabel,marginTop:14,color:"var(--t-gold)"}},"✨ Foreman AI"),
       e("div",{key:"fm-leads",style:{...S.sideItem(view==="fm-leads"),justifyContent:"space-between"},onClick:()=>{setActiveId(null);navTo("fm-leads");}},
         e("span",null,"🏡 Seller Leads"),
@@ -6720,6 +6722,7 @@ function App() {
     e("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16},className:"page-header"},
       e("h2",{style:{fontWeight:800,fontSize:18,color:"var(--t-ink)"}},"All Expenses"),
       e("div",{className:"page-header-actions"},
+        !isGeneral&&e("button",{style:S.btn("ghost"),onClick:()=>navTo("advisor")},"💡 Analyze"),
         e("button",{style:S.btn(),onClick:()=>openAddExpense()},"+ Add Expense")
       )
     ),
@@ -7589,10 +7592,10 @@ function App() {
         e("span",{style:{fontSize:10,fontWeight:700,color:"var(--t-gold)",border:"1px solid color-mix(in srgb, var(--t-gold) 33%, transparent)",borderRadius:99,padding:"2px 8px",marginLeft:4,letterSpacing:"0.04em"}},"BuildFlow")
       ),
       saving&&e("span",{style:{fontSize:12,color:"var(--t-gold)",marginLeft:4}},"Saving…"),
-      activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&!isFm&&e("div",{style:{marginLeft:"auto"}},
+      activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&view!=="advisor"&&!isFm&&e("div",{style:{marginLeft:"auto"}},
         e("button",{style:{...S.btn(),fontSize:13},onClick:()=>view==="tasks"?openAddTask():view==="quotes"?openAddQuote():view==="loan"?openDrawForm(null):openAddExpense()},view==="tasks"?"+ Task":view==="quotes"?"+ Quote":view==="loan"?"+ Draw":"+ Add")
       ),
-      e(ThemeBtn,{push:!(activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&!isFm)})
+      e(ThemeBtn,{push:!(activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&view!=="advisor"&&!isFm)})
     ),
 
     e("div",{style:{display:"flex",flex:1,minHeight:0}},
@@ -7615,6 +7618,7 @@ function App() {
         view==="quotes"    ?QuotesView():
         view==="planning"  ?PlanningView():
         view==="leads"     ?LeadsView():
+        view==="advisor" ?(window.ExpenseAdvisor?e(window.ExpenseAdvisor,{api,S,showToast,projects,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[],startId:activeId}):e("div",{style:S.card},"The advisor didn't load. Upload expenseadvisor.js next to index.html, then reload.")):
         view==="offmarket" ?(window.OffMarket?e(window.OffMarket,{api,S,showToast}):e("div",{style:S.card},"The finder didn't load. Upload offmarket.js next to index.html, then reload.")):
         view==="fm-leads"    ?e(BF.Leads,{ctx:fm}):
         view==="fm-social"   ?e(BF.Social,{ctx:fm}):
