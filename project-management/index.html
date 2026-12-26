@@ -410,7 +410,7 @@ option{color:var(--t-ink2);background:var(--t-inset)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="./offmarket.js?v=3"></script>
 <script src="./changeorders.js?v=2"></script>
-<script src="./expenseadvisor.js?v=2"></script>
+<script src="./expenseadvisor.js?v=3"></script>
 <script>
 //<![CDATA[
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -2179,7 +2179,7 @@ function PinScreen({onUnlock}) {
 
 // ── LEAD CALCULATOR COMPONENT (defined outside App to prevent remounting) ──
 // ── LEAD CALCULATOR COMPONENT ──────────────────────────────────────────
-const LeadCalculator=({lead,updateLeadStatus,updateLeadNotes,setDelConfirm,setMgmtMilestones,navTo,showToast,api,setLeads})=>{
+const LeadCalculator=({lead,updateLeadStatus,updateLeadNotes,setDelConfirm,setMgmtMilestones,navTo,showToast,api,setLeads,sendToComing})=>{
   const full = lead._full || {};
   const rb   = full.rehabBreakdown || {};
   const pf   = full.proForma || {};
@@ -2478,7 +2478,8 @@ const LeadCalculator=({lead,updateLeadStatus,updateLeadNotes,setDelConfirm,setMg
           updateLeadStatus(lead,"Pursuing");
           navTo("management");
           showToast("Added to pipeline!");
-        }},"➕ Add to Pipeline")
+        }},"➕ Add to Pipeline"),
+        sendToComing&&e("button",{style:{...S.btn("ghost"),fontSize:12,padding:"7px 14px"},onClick:()=>sendToComing(lead,{ask:askPrice,arv,sqft,baths,notes:notes2,rehab})},"💡 Send to coming project")
     )
   );
 };
@@ -3025,6 +3026,9 @@ function App() {
     setSaving(false);
   };
 
+  // Deal lead → Expense Advisor "coming project"
+  const [comingIn,setComingIn]=useState(null);
+  const sendToComing=window.ExpenseAdvisorLogic?(lead,now)=>{ setComingIn(window.ExpenseAdvisorLogic.fromLead(lead,now)); setActiveId(null); navTo("advisor"); }:null;
   // Approved change order → expense. Checks the Sheet first, so two people (or a retry) can't add it twice.
   const choToExpense=async(o,f)=>{
     const projectId=o.projectId, d=await api("getExpenses",{projectId});
@@ -5014,7 +5018,8 @@ function App() {
                     e("span",null,"Profit: ",e("span",{style:{color:lead.projectedProfit!=null&&lead.projectedProfit<0?"var(--t-red)":"var(--t-green)",fontWeight:700}},
                       lead.projectedProfit!=null?(lead.projectedProfit<0?"-$":"+$")+Math.abs(Number(lead.projectedProfit)).toLocaleString():"—"))
                   ),
-                  lead.summary&&e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:6,lineHeight:1.5}},lead.summary)
+                  lead.summary&&e("div",{style:{fontSize:12,color:"var(--t-mute)",marginTop:6,lineHeight:1.5}},lead.summary),
+                  !isOpen&&sendToComing&&e("button",{style:{...S.btn("ghost"),fontSize:12,padding:"7px 14px",marginTop:10},onClick:ev=>{ev.stopPropagation();sendToComing(lead);}},"💡 Send to coming project")
                 ),
                 e("div",{style:{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:6}},
                   e("span",{style:{fontSize:11,color:"var(--t-faint)"}},fmtD(lead.receivedAt)),
@@ -5022,7 +5027,7 @@ function App() {
                 )
               ),
               isOpen&&e("div",{style:{marginTop:16,paddingTop:16,borderTop:"1px solid var(--t-line)"}},
-                e(LeadCalculator,{lead,updateLeadStatus,updateLeadNotes,setDelConfirm,setMgmtMilestones,navTo,showToast,api,setLeads}),
+                e(LeadCalculator,{lead,updateLeadStatus,updateLeadNotes,setDelConfirm,setMgmtMilestones,navTo,showToast,api,setLeads,sendToComing}),
               )
             );
           }))
@@ -7618,7 +7623,7 @@ function App() {
         view==="quotes"    ?QuotesView():
         view==="planning"  ?PlanningView():
         view==="leads"     ?LeadsView():
-        view==="advisor" ?(window.ExpenseAdvisor?e(window.ExpenseAdvisor,{api,S,showToast,projects,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[],startId:activeId}):e("div",{style:S.card},"The advisor didn't load. Upload expenseadvisor.js next to index.html, then reload.")):
+        view==="advisor" ?(window.ExpenseAdvisor?e(window.ExpenseAdvisor,{api,S,showToast,projects,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[],startId:activeId,incoming:comingIn,onIncoming:()=>setComingIn(null)}):e("div",{style:S.card},"The advisor didn't load. Upload expenseadvisor.js next to index.html, then reload.")):
         view==="offmarket" ?(window.OffMarket?e(window.OffMarket,{api,S,showToast}):e("div",{style:S.card},"The finder didn't load. Upload offmarket.js next to index.html, then reload.")):
         view==="fm-leads"    ?e(BF.Leads,{ctx:fm}):
         view==="fm-social"   ?e(BF.Social,{ctx:fm}):
