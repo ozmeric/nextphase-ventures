@@ -59,6 +59,9 @@ option{color:var(--t-ink2);background:var(--t-inset)}
 .bottom-nav span:first-child{font-size:16px!important}
 @media(max-width:768px){
   .bottom-nav{display:flex}
+  .bud-x{display:none}
+  .bud-t td:not(:first-child),.bud-t th:not(:first-child){padding-left:4px!important;padding-right:4px!important}
+  .bud-t tr>td:first-child:not([colspan]){padding-right:4px!important}
   .desktop-sidebar{display:none!important}
   .main-content{padding:16px 16px 80px!important}
   .header-title{font-size:13px!important}
@@ -411,7 +414,7 @@ option{color:var(--t-ink2);background:var(--t-inset)}
 <script src="./offmarket.js?v=3"></script>
 <script src="./changeorders.js?v=2"></script>
 <script src="./expenseadvisor.js?v=3"></script>
-<script src="./budget.js?v=1"></script>
+<script src="./budget.js?v=2"></script>
 <script>
 //<![CDATA[
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -2662,6 +2665,7 @@ function App() {
   const [saving,setSaving]         = useState(false);
   const [view,setView]             = useState("home");
   const [form,setForm]             = useState({});
+  const navState=useState(false);   // menu: sold projects shown or not
   const [filter,setFilter]         = useState({category:"",search:"",vendor:""});
   const [toast,setToast]           = useState(null);
   const [delConfirm,setDelConfirm] = useState(null);
@@ -3002,6 +3006,14 @@ function App() {
   const activeProject=projects.find(p=>String(p.id)===String(activeId))||null;
   const cho=window.ChangeOrders?window.ChangeOrders.useChangeOrders(api,authed,projects):null;   // contractor change orders (changeorders.js + ChangeOrders.gs)
 
+  // Budget for the open project (budget.js). Shared by the Budget page, the dashboard card and the expense tags.
+  const PB=window.ProjectBudget&&window.ProjectBudget.useBudget?window.ProjectBudget:null;
+  const budPid=authed&&activeProject&&!String(activeProject.description||"").includes("No budget")?String(activeId):null;
+  const bud=PB?PB.useBudget(api,budPid):null;
+  const saveBudLine=async(list,name)=>{ for(const ex of list){ const next={...ex,notes:PB.setTag(ex.notes,name)};
+      try{ await api("updateExpense",{projectId:activeId,expense:next}); setExpenses(prev=>prev.map(x=>String(x.id)===String(ex.id)?next:x)); showToast("Saved to "+name); }
+      catch(x){ showToast("Couldn't save it: "+x.message,"error"); } } };
+
   const saveExpense=async()=>{
     if(form.vendor){ const _cv=vpCanon(form.vendor); if(_cv!==form.vendor) form.vendor=_cv; }   // one spelling per vendor
     if(!form.description||!form.amount||!form.date){showToast("Fill in all required fields.","error");return;}
@@ -3010,6 +3022,9 @@ function App() {
     const isReturn=!!form._return||amount<0;            // BuildFlow: returns/refunds are credits (negative amounts)
     if(isReturn){ amount=-Math.abs(amount);
       let nt=String(form.notes||"").replace(/\s*\[ret:[^\]]*\]/g,"").trim(); if(form._returnOf) nt=(nt?nt+" ":"")+"[ret:"+form._returnOf+"]"; form.notes=nt; }
+    if(PB){ const isRehab=REHAB_CATEGORIES.includes(form.category);
+      const g=isRehab&&form._line===undefined?PB.lineFor(bud,String(activeId),{...form,notes:form.notes||""},expenses):null, line=!isRehab?"":form._line!==undefined?form._line:(g&&g.name||"");
+      form.notes=PB.setTag(form.notes,line); }
     setSaving(true);
     try{
       if(form.id){
@@ -3185,13 +3200,14 @@ function App() {
     setSaving(false);
   };
 
+  const lineForm=ex=>{ const t=PB?PB.tagOf(ex):""; return t?{_line:t}:{}; };
   const openAddExpense=(expense=null)=>{
-    setForm(expense?(parseFloat(expense.amount)<0?{...expense,amount:String(Math.abs(parseFloat(expense.amount))),notes:cleanNotes(expense.notes),_return:true,_returnOf:retTag(expense)}:{...expense}):{date:new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10),category:CATEGORIES[0]});
+    setForm(expense?(parseFloat(expense.amount)<0?{...expense,amount:String(Math.abs(parseFloat(expense.amount))),notes:cleanNotes(expense.notes),_return:true,_returnOf:retTag(expense),...lineForm(expense)}:{...expense,notes:cleanNotes(expense.notes),...lineForm(expense)}):{date:new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10),category:CATEGORIES[0]});
     setView("add-expense");
   };
   // BuildFlow: returns
   const retTag=ex=>((String(ex&&ex.notes||"").match(/\[ret:([^\]]+)\]/)||[])[1]||"");
-  const cleanNotes=n=>String(n||"").replace(/\s*\[ret:[^\]]*\]/g,"").trim();
+  const cleanNotes=n=>String(n||"").replace(/\s*\[(?:ret|line):[^\]]*\]/g,"").trim();
   const returnedFor=id=>expenses.filter(x=>parseFloat(x.amount)<0&&retTag(x)===String(id)).reduce((s,x)=>s+Math.abs(parseFloat(x.amount)||0),0);
   const todayLocal=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
   const openReturn=ex=>{ const left=Math.max(0,(parseFloat(ex.amount)||0)-returnedFor(ex.id));
@@ -3222,7 +3238,7 @@ function App() {
     if(["leads","social","calendar","ask"].indexOf(v)>-1) return navTo("fm-"+v);
     navTo(v);
   };
-  useEffect(()=>{ setFilter(f=>f.vendor?{...f,vendor:""}:f); },[activeId]);
+  useEffect(()=>{ setFilter(f=>f.vendor||f.line?{...f,vendor:"",line:""}:f); },[activeId]);
   const fm = BF.useForeman({
     authed,
     notify: showToast,
@@ -3854,7 +3870,7 @@ function App() {
   // ══ Management → 🧾 All expenses (every project, change an expense's project) ══
   // Moving is done by Code.gs "moveExpenses": copy → check → log in the "Expense Moves" tab → only then remove the old row.
   const axRet=x=>((String(x&&x.notes||"").match(/\[ret:([^\]]+)\]/)||[])[1]||"");
-  const axClean=n=>String(n||"").replace(/\s*\[ret:[^\]]*\]/g,"").trim();
+  const axClean=n=>String(n||"").replace(/\s*\[(?:ret|line):[^\]]*\]/g,"").trim();
   const axLoad=async()=>{
     if(axBusy) return; setAxBusy(true);
     try{
@@ -4766,6 +4782,7 @@ function App() {
   const filtered  =expenses.filter(ex=>{
     if(filter.category&&ex.category!==filter.category)return false;
     if(filter.vendor&&(filter.vendor==="__none__"?vKey(ex.vendor)!=="":vKey(ex.vendor)!==filter.vendor))return false;
+    if(filter.line){ const l=REHAB_CATEGORIES.includes(ex.category)&&PB?PB.lineFor(bud,String(activeId),ex,expenses):null; if(!l||(filter.line==="__none__"?l.key!=="":l.name!==filter.line)) return false; }
     if(filter.search&&!ex.description?.toLowerCase().includes(filter.search.toLowerCase())&&!ex.vendor?.toLowerCase().includes(filter.search.toLowerCase()))return false;
     return true;
   }).sort((a,b)=>pDate(b.date)-pDate(a.date));
@@ -4865,6 +4882,7 @@ function App() {
               ),
               e("div",{style:{flex:1,minWidth:0}},e("label",{style:S.label},"Vendor"),VendorPicker("vendor","Pick or type a vendor"))
             ),
+            PB&&REHAB_CATEGORIES.includes(form.category)&&e(PB.Field,{key:"budline",bud,pid:String(activeId),form,expenses,S,set:v=>setForm(f=>({...f,_line:v}))}),
             e("div",{key:"notes"},e("label",{style:S.label},"Notes"),e("textarea",{style:{...S.input,minHeight:60,resize:"vertical"},value:form.notes||"",onChange:ev=>setForm({...form,notes:ev.target.value})}))
           ]:isTask?[
             e("div",{key:"task"},e("label",{style:S.label},"Task *"),e("input",{style:S.input,placeholder:"e.g. Schedule plumbing inspection",value:form.task||"",onChange:ev=>setForm({...form,task:ev.target.value})})),
@@ -5035,101 +5053,70 @@ function App() {
     );
   };
 
-  // ── SIDEBAR ──
+  // ── MENU ── sections on the side (or bottom on a phone), pages of the open section as tabs on top
+  const newDeals=leads.filter(l=>l.status==="New").length, coWaiting=cho&&activeId?window.ChangeOrders.waiting(cho,activeId):0;
+  const MAIN=[
+    {id:"home",icon:"🏠",label:"Home",pages:[["home","Home"]]},
+    {id:"deals",icon:"🎯",label:"Deals",pages:[["leads","Deal Leads",newDeals],["offmarket","Off-Market Finder"],["fm-leads","Seller Leads",fmWaiting]]},
+    {id:"office",icon:"📋",label:"Office",pages:[["management","Management"],["fm-calendar","Calendar"],["vendors","Vendors"],["finishes","Default Finishes"]]},
+    {id:"ask",icon:"✨",label:"Ask AI",pages:[["fm-ask","Ask Foreman"]]},
+    {id:"more",icon:"🧰",label:"Tools",pages:[["advisor","Expense Advisor"],["briefing","Daily Briefing"],["fm-social","Social Posts"]]}];
+  const isGenP=p=>!!(p&&String(p.description||"").includes("No budget")), isSoldProj=p=>String(p.description||"").includes("Sold");
+  const PROJ=(isGenP(activeProject)?[
+    {id:"overview",icon:"📊",label:"Overview",pages:[["dashboard","Overview"]]},{id:"money",icon:"💵",label:"Money",pages:[["expenses","Expenses"]]}]:[
+    {id:"overview",icon:"📊",label:"Overview",pages:[["dashboard","Overview"]]},
+    {id:"money",icon:"💵",label:"Money",pages:[["expenses","Expenses"],PB&&["budget","Budget"],["quotes","Quotes"],cho&&["changeorders","Change Orders",coWaiting],["loan","Loan & Draws"]].filter(Boolean)},
+    {id:"work",icon:"🔨",label:"Work",pages:[["tasks","Tasks"],["planning","Planning"]]},
+    {id:"design",icon:"🎨",label:"Design",pages:[["project-finishes","Finishes"],["design","Design"]]}]);
+  const secOf=(list)=>list.find(s=>s.pages.some(p=>p[0]===view));
+  const mainSec=secOf(MAIN), projSec=!mainSec&&activeProject?secOf(PROJ):null;
+  const secCount=s=>s.pages.reduce((n,p)=>n+(p[2]||0),0);
+  const goMain=v=>{ if(v!=="home") setActiveId(null); navTo(v); };
+  const openProj=(id,v)=>{ setActiveId(id); setTaskFilter(""); setTaskWorkFilter(""); setReloadTick(t=>t+1); navTo(v||"dashboard"); };
+  const countBadge=n=>n>0?e("span",{style:{background:"#d4a017",color:"#0a1628",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99,marginLeft:"auto"}},n):null;
+  const [showSold,setShowSold]=navState;
+  const sideBtn=(key,on,onClick,style,...kids)=>e("button",{key,type:"button","aria-current":on?"page":undefined,onClick,style:{fontFamily:"inherit",textAlign:"left",width:"100%",borderTop:"none",borderRight:"none",borderBottom:"none",...S.sideItem(on),...style}},...kids);
+
   const Sidebar=()=>{
-    const isMgmt = view==="management";
-    const isProject = (p) => p.id===activeId&&!["home","management"].includes(view);
-    const inProj = !isMgmt&&activeProject&&!activeProject.description?.includes("No budget")&&!["home","management","vendors","finishes","briefing","leads","offmarket","advisor","fm-leads","fm-social","fm-calendar","fm-ask"].includes(view);
-    const children = [
-      e("div",{key:"nav-label",style:S.sideLabel},"Navigation"),
-      e("div",{key:"home",style:S.sideItem(view==="home"),onClick:()=>navTo("home")},"🏠 All Projects"),
-      e("div",{key:"mgmt",style:S.sideItem(isMgmt),onClick:()=>{setActiveId(null);navTo("management");}},"📋 Management"),
-      isMgmt&&e("div",{key:"mgmt-ms",style:{...S.sideItem(false),paddingLeft:32,fontSize:11,color:"var(--t-mute)",cursor:"pointer"},onClick:()=>setShowAddMgmtMs(true)},"🏁 + Milestone"),
-      isMgmt&&e("div",{key:"mgmt-task",style:{...S.sideItem(false),paddingLeft:32,fontSize:11,color:"var(--t-mute)",cursor:"pointer"},onClick:()=>setShowAddMgmtTask(true)},"✅ + Task"),
-      e("div",{key:"vendors",style:S.sideItem(view==="vendors"),onClick:()=>{setActiveId(null);navTo("vendors");}},"📇 Vendors"),
-      e("div",{key:"finishes",style:S.sideItem(view==="finishes"),onClick:()=>{setActiveId(null);navTo("finishes");}},"📦 Default Finishes"),
-      e("div",{key:"briefing",style:S.sideItem(view==="briefing"),onClick:()=>{setActiveId(null);navTo("briefing");}},"📰 Daily Briefing"),
-      e("div",{key:"leads",style:{...S.sideItem(view==="leads"),justifyContent:"space-between"},onClick:()=>{setActiveId(null);navTo("leads");}},
-        e("span",null,"📬 Deal Leads"),
-        leads.filter(l=>l.status==="New").length>0&&e("span",{style:{background:"var(--t-cyan)",color:"#fff",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99}},leads.filter(l=>l.status==="New").length)
-      ),
-      e("div",{key:"offmarket",style:S.sideItem(view==="offmarket"),onClick:()=>{setActiveId(null);navTo("offmarket");}},"🎯 Off-Market Finder"),
-      e("div",{key:"advisor",style:S.sideItem(view==="advisor"),onClick:()=>{setActiveId(null);navTo("advisor");}},"💡 Expense Advisor"),
-      e("div",{key:"fm-label",style:{...S.sideLabel,marginTop:14,color:"var(--t-gold)"}},"✨ Foreman AI"),
-      e("div",{key:"fm-leads",style:{...S.sideItem(view==="fm-leads"),justifyContent:"space-between"},onClick:()=>{setActiveId(null);navTo("fm-leads");}},
-        e("span",null,"🏡 Seller Leads"),
-        fmWaiting>0&&e("span",{style:{background:"#d4a017",color:"#0a1628",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99}},fmWaiting)
-      ),
-      e("div",{key:"fm-social",style:S.sideItem(view==="fm-social"),onClick:()=>{setActiveId(null);navTo("fm-social");}},"📣 Social Posts"),
-      e("div",{key:"fm-calendar",style:S.sideItem(view==="fm-calendar"),onClick:()=>{setActiveId(null);navTo("fm-calendar");}},"📅 Calendar"),
-      e("div",{key:"fm-ask",style:S.sideItem(view==="fm-ask"),onClick:()=>{setActiveId(null);navTo("fm-ask");}},"✨ Ask Foreman"),
-      inProj&&e("div",{key:"dashboard",style:S.sideItem(view==="dashboard"),onClick:()=>navTo("dashboard")},"📊 Dashboard"),
-      inProj&&e("div",{key:"expenses",style:S.sideItem(view==="expenses"),onClick:()=>navTo("expenses")},"📋 Expenses"),
-      inProj&&e("div",{key:"tasks",style:S.sideItem(view==="tasks"),onClick:()=>navTo("tasks")},"✅ Tasks"),
-      inProj&&e("div",{key:"quotes",style:S.sideItem(view==="quotes"),onClick:()=>navTo("quotes")},"💬 Quotes"),
-      inProj&&e("div",{key:"planning",style:S.sideItem(view==="planning"),onClick:()=>navTo("planning")},"📅 Planning"),
-      inProj&&window.ProjectBudget&&e("div",{key:"budget",style:S.sideItem(view==="budget"),onClick:()=>navTo("budget")},"📐 Budget"),
-      inProj&&cho&&e("div",{key:"changeorders",style:{...S.sideItem(view==="changeorders"),justifyContent:"space-between"},onClick:()=>navTo("changeorders")},e("span",null,"🧾 Change Orders"),
-        window.ChangeOrders.waiting(cho,activeId)>0&&e("span",{style:{background:"var(--t-gold)",color:"#0a1628",fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:99}},window.ChangeOrders.waiting(cho,activeId))),
-      inProj&&e("div",{key:"loan",style:S.sideItem(view==="loan"),onClick:()=>navTo("loan")},"🏦 Loan & Draws"),
-      inProj&&e("div",{key:"pfin",style:S.sideItem(view==="project-finishes"),onClick:()=>navTo("project-finishes")},"🛒 Finishes"),
-      inProj&&e("div",{key:"design",style:S.sideItem(view==="design"),onClick:()=>navTo("design")},"🎨 Design"),
-      e("div",{key:"projects-section",style:{marginTop:16}},
-        e("div",{style:S.sideLabel},"Projects"),
-        ...projects.filter(p=>!p.description?.includes("No budget")).map(p=>{
-          const active = isProject(p);
-          return e("div",{key:p.id},
-            e("div",{style:{...S.sideItem(active),paddingLeft:20,fontSize:12},
-              onClick:()=>{setActiveId(p.id);setTaskFilter("");setTaskWorkFilter("");setReloadTick(t=>t+1);navTo("dashboard");}},
-              e("span",{style:{width:7,height:7,borderRadius:"50%",background:active?"var(--t-gold)":"var(--t-line)",flexShrink:0}}),
-              e("span",{style:{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},p.name)
-            ),
-            active&&e("div",{key:"proj-tasks",style:{...S.sideItem(view==="tasks"),paddingLeft:36,fontSize:11},onClick:()=>navTo("tasks")},"✅ Tasks"),
-            active&&e("div",{key:"proj-plan",style:{...S.sideItem(view==="planning"),paddingLeft:36,fontSize:11},onClick:()=>navTo("planning")},"📅 Planning")
-          );
-        }),
-        e("div",{style:{padding:"10px 16px"}},
-          e("button",{style:{...S.btn("ghost"),width:"100%",fontSize:12,padding:"7px 10px"},onClick:()=>{setForm({});navTo("add-project");}},"+ New Project")
-        )
-      )
-    ].filter(Boolean);
-    return e("div",{style:S.sidebar,className:"desktop-sidebar"},...children);
+    const list=projects.filter(p=>!isGenP(p)), sold=list.filter(isSoldProj), live=list.filter(p=>!isSoldProj(p));
+    const proj=p=>{ const on=!!projSec&&String(p.id)===String(activeId);
+      return e("div",{key:p.id},
+        sideBtn("p",on&&projSec.id==="overview",()=>openProj(p.id),{paddingLeft:20,fontWeight:on?700:400},
+          e("span",{style:{width:7,height:7,borderRadius:"50%",background:on?"var(--t-gold)":"var(--t-line)",flexShrink:0}}),e("span",{style:{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},p.name)),
+        on&&PROJ.filter(s=>s.id!=="overview").map(s=>sideBtn(s.id,projSec.id===s.id,()=>navTo(s.pages[0][0]),{paddingLeft:36},s.icon+" "+s.label,countBadge(secCount(s))))); };
+    const soldOpen=showSold||(!!projSec&&sold.some(p=>String(p.id)===String(activeId)));
+    return e("nav",{"aria-label":"Main menu",style:S.sidebar,className:"desktop-sidebar"},
+      ...MAIN.map(s=>sideBtn(s.id,mainSec===s,()=>goMain(s.pages[0][0]),null,s.icon+" "+s.label,countBadge(secCount(s)))),
+      e("div",{key:"pl",style:{...S.sideLabel,marginTop:18}},"Projects"),
+      ...live.map(proj),
+      sold.length>0&&e("button",{key:"sold",type:"button","aria-expanded":soldOpen,onClick:()=>setShowSold(!soldOpen),style:{background:"none",border:"none",fontFamily:"inherit",textAlign:"left",padding:"9px 16px 9px 20px",fontSize:12,color:"var(--t-mute)",cursor:"pointer"}},(soldOpen?"▾":"▸")+" Sold ("+sold.length+")"),
+      ...(soldOpen?sold.map(proj):[]),
+      e("div",{key:"new",style:{padding:"10px 16px"}},e("button",{style:{...S.btn("ghost"),width:"100%",fontSize:12,padding:"7px 10px"},onClick:()=>{setForm({});navTo("add-project");}},"+ New Project")));
+  };
+
+  // Tabs on top of the page. In a project, the name is a list you can switch from and stay on the same page.
+  const PageTabs=()=>{
+    const sec=mainSec||projSec; if(!sec||(mainSec&&sec.pages.length<2)) return null;
+    const tabs=sec.pages.length>1&&e("div",{role:"navigation","aria-label":sec.label+" pages",className:"page-tabs",style:{display:"flex",gap:6,overflowX:"auto",paddingBottom:2}},
+      ...sec.pages.map(([v,label,n])=>{ const on=view===v; return e("button",{key:v,type:"button","aria-current":on?"page":undefined,onClick:()=>mainSec?goMain(v):navTo(v),
+        style:{display:"flex",alignItems:"center",gap:6,flexShrink:0,whiteSpace:"nowrap",fontFamily:"inherit",fontSize:13,fontWeight:on?700:500,padding:"9px 14px",borderRadius:99,cursor:"pointer",border:"1px solid "+(on?"var(--t-gold)":"var(--t-line)"),background:on?"color-mix(in srgb, var(--t-gold) 13%, transparent)":"transparent",color:on?"var(--t-gold)":"var(--t-sub)"}},label,countBadge(n||0)); }));
+    const others=projects.filter(p=>!isGenP(p));
+    return e("div",{style:{marginBottom:18,display:"flex",flexDirection:"column",gap:10}},
+      projSec&&view!=="dashboard"&&(isGenP(activeProject)?e("div",{style:{fontWeight:800,fontSize:14,color:"var(--t-ink)"}},activeProject.name):
+        e("select",{"aria-label":"Switch project",value:String(activeId),onChange:ev=>{ const p=projects.find(x=>String(x.id)===ev.target.value); if(p){ setExpenses([]); setTasks([]); setQuotes([]); openProj(p.id,view); } },style:{...S.input,width:"auto",maxWidth:"100%",alignSelf:"flex-start",padding:"8px 10px",fontSize:14,fontWeight:700,color:"var(--t-ink)"}},
+          ...others.map(p=>e("option",{key:p.id,value:String(p.id)},p.name+(isSoldProj(p)?" (sold)":""))))),
+      tabs);
   };
 
   // ── BOTTOM NAV (mobile) ──
   const BottomNav=()=>{
-    const isProject = activeProject&&!activeProject.description?.includes("No budget");
-    const isMgmt = view==="management";
-    const isVendors = view==="vendors";
-    const items = (isProject&&!isVendors&&["dashboard","expenses","tasks","quotes","planning"].indexOf(view)>-1) ? [
-      {icon:"🏠",label:"Projects",v:"home"},
-      {icon:"📊",label:"Dashboard",v:"dashboard"},
-      {icon:"✅",label:"Tasks",v:"tasks"},
-      {icon:"💬",label:"Quotes",v:"quotes"},
-      {icon:"📅",label:"Planning",v:"planning"},
-    ] : [
-      {icon:"🏠",label:"Projects",v:"home"},
-      {icon:"📋",label:"Mgmt",v:"management"},
-      {icon:"📬",label:"Deals",v:"leads"},
-      {icon:"🎯",label:"Finder",v:"offmarket"},
-      {icon:"🏡",label:"Sellers",v:"fm-leads"},
-      {icon:"📅",label:"Calendar",v:"fm-calendar"},
-      {icon:"✨",label:"Ask AI",v:"fm-ask"},
-    ];
-    return e("div",{style:{display:"flex"},className:"bottom-nav"},
-      ...items.map(item=>e("div",{key:item.v,
-        style:{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"8px 2px",cursor:"pointer",
-          color:view===item.v?"var(--t-gold)":"var(--t-mute)",fontSize:9,fontWeight:view===item.v?700:400,gap:2},
-        onClick:()=>{
-          if(item.v.indexOf("fm-")===0||item.v==="management"||item.v==="leads"||item.v==="offmarket"){setActiveId(null);}
-          if(item.v==="add-expense"&&!activeProject){navTo("add-project");return;}
-          if(item.v==="add-expense"){view==="tasks"?openAddTask():view==="quotes"?openAddQuote():openAddExpense();return;}
-          navTo(item.v);
-        }},
-        e("span",{style:{fontSize:18}},item.icon),
-        item.label
-      ))
-    );
+    const items=projSec?[{id:"home",icon:"🏠",label:"Home",pages:[["home"]],main:true}].concat(PROJ):MAIN.map(s=>({...s,main:true}));
+    return e("nav",{"aria-label":"Main menu",style:{},className:"bottom-nav"},
+      ...items.map(s=>{ const on=(projSec||mainSec||{}).id===s.id, n=secCount(s);
+        return e("button",{key:s.id,type:"button","aria-current":on?"page":undefined,onClick:()=>s.main?goMain(s.pages[0][0]):navTo(s.pages[0][0]),
+          style:{flex:1,minWidth:0,background:"none",border:"none",fontFamily:"inherit",position:"relative",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"8px 2px",cursor:"pointer",color:on?"var(--t-gold)":"var(--t-mute)",fontSize:11,fontWeight:on?700:500,gap:2}},
+          e("span",{style:{fontSize:18}},s.icon),s.label,
+          n>0&&e("span",{style:{position:"absolute",top:4,left:"calc(50% + 8px)",background:"#d4a017",color:"#0a1628",fontSize:10,fontWeight:700,padding:"0 5px",borderRadius:99}},n)); }));
   };
 
   const HomeView=()=>e("div",null,
@@ -5237,17 +5224,13 @@ function App() {
       ),
       e("div",{style:{display:"flex",gap:8,flexWrap:"wrap"}},
         e("button",{style:{...S.btn("ghost"),fontSize:12},onClick:()=>{setForm({...activeProject});navTo("edit-project");}},"Edit"),
-        e("button",{style:{...S.btn("ghost"),fontSize:12},onClick:()=>navTo("expenses")},"Expenses"),
-        !isGeneral&&e("button",{style:{...S.btn("ghost"),fontSize:12},onClick:()=>navTo("loan")},"Loan & Draws"),
-        !isGeneral&&e("button",{style:{...S.btn("ghost"),fontSize:12},onClick:()=>navTo("design")},"🎨 Design"),
-        !isGeneral&&e("button",{style:{...S.btn("ghost"),fontSize:12},onClick:()=>navTo("project-finishes")},"🛒 Finishes"),
         !isGeneral&&e("button",{style:{...S.btn("ghost"),fontSize:12},onClick:openInvestors},"👥 Investors"),
         e("button",{style:{...S.btn("danger"),fontSize:12},onClick:()=>setDelConfirm({type:"project",id:activeId,name:activeProject?.name})},"Delete")
       )
     ),
 
     !isGeneral&&ProfitStatusCard(),
-    !isGeneral&&window.ProjectBudget&&activeProject&&e(window.ProjectBudget.Summary,{api,S,showToast,project:activeProject,expenses,loadingExp,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[],go:()=>navTo("budget")}),
+    !isGeneral&&PB&&activeProject&&e(PB.Summary,{bud,S,showToast,project:activeProject,expenses,loadingExp,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[],go:()=>navTo("budget")}),
     !isGeneral&&cho&&e(window.ChangeOrders.Summary,{co:cho,S,projectId:activeId,go:()=>navTo("changeorders")}),
     !isGeneral&&CkProjectBox(),
 
@@ -6711,7 +6694,7 @@ function App() {
   const expHasNoVendor=expenses.some(ex=>!vKey(ex.vendor));
   const filteredTotal=filtered.reduce((s,ex)=>s+(parseFloat(ex.amount)||0),0);
   const vendorLabel=filter.vendor==="__none__"?"No vendor":((expVendors.find(v=>v.key===filter.vendor)||{}).label||"");
-  const expFilterLabel=[filter.category,vendorLabel,filter.search?"“"+filter.search+"”":""].filter(Boolean).join(" · ");
+  const expFilterLabel=[filter.category,filter.line==="__none__"?"Needs a budget line":filter.line,vendorLabel,filter.search?"“"+filter.search+"”":""].filter(Boolean).join(" · ");
   const vendorAll=(()=>{ if(!filter.vendor||filter.vendor==="__none__") return null;
     const xs=(fm.db.expenses||[]).filter(x=>vKey(x.vendor)===filter.vendor); const byP={};
     xs.forEach(x=>{ byP[x.projectId]=(byP[x.projectId]||0)+x.amount; });
@@ -6726,6 +6709,8 @@ function App() {
         e("span",null,"All projects with "+vendorLabel+" ("+vendorAll.count+")"),e("span",{style:{color:"var(--t-gold)"}},fmt(vendorAll.total))),
       ...vendorAll.projects.map(p=>e("div",{key:p.name,style:{display:"flex",justifyContent:"space-between",fontSize:12,color:"var(--t-sub)",marginTop:3}},e("span",null,p.name),e("span",null,fmt(p.total)))))
   );
+  const showLines=!!(bud&&bud.st.budget);
+  const lineTag=(ex,style)=>showLines&&REHAB_CATEGORIES.includes(ex.category)?e("div",{style},e(PB.Tag,{bud,pid:String(activeId),ex,expenses,S,save:saveBudLine})):null;
   const ExpensesView=()=>loadingExp?e("div",{style:{color:"var(--t-mute)",padding:20}},"Loading…"):e("div",null,
     e("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16},className:"page-header"},
       e("h2",{style:{fontWeight:800,fontSize:18,color:"var(--t-ink)"}},"All Expenses"),
@@ -6746,7 +6731,9 @@ function App() {
         expVendors.map(v=>e("option",{key:v.key,value:v.key},v.label+" ("+v.n+")")),
         expHasNoVendor&&e("option",{value:"__none__"},"(No vendor)")
       ),
-      (filter.category||filter.vendor||filter.search)&&e("button",{style:{background:"none",border:"1px solid var(--t-line)",color:"var(--t-sub)",borderRadius:7,padding:"0 12px",cursor:"pointer",fontSize:12,fontWeight:600},onClick:()=>setFilter({category:"",search:"",vendor:""})},"✕ Clear")
+      showLines&&e("select",{style:{...S.input,maxWidth:200,minWidth:150,flex:1},value:filter.line||"","aria-label":"Filter by budget line",onChange:ev=>{const v=ev.target.value;setFilter(prev=>({...prev,line:v}));}},
+        e("option",{value:"__none__"},"Needs a budget line"),PB.Options(bud.st.budget,"All budget lines")),
+      (filter.category||filter.vendor||filter.search||filter.line)&&e("button",{style:{background:"none",border:"1px solid var(--t-line)",color:"var(--t-sub)",borderRadius:7,padding:"0 12px",cursor:"pointer",fontSize:12,fontWeight:600},onClick:()=>setFilter({category:"",search:"",vendor:""})},"✕ Clear")
     ),
     filtered.length>0&&e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8,marginBottom:12,fontSize:13,color:"var(--t-sub)"}},
       e("span",null,filtered.length+" expense"+(filtered.length===1?"":"s")+(expFilterLabel?" · "+expFilterLabel:"")),
@@ -6762,7 +6749,7 @@ function App() {
           e("div",{style:{...S.card,padding:0,overflowX:"auto"},className:"desktop-table"},
             e("table",null,
               e("thead",null,e("tr",null,
-                ...["Date","Description","Category","Vendor","Amount",""].map((h,i)=>e("th",{key:i,style:{...S.th,textAlign:h==="Amount"?"right":"left"}},h))
+                ...["Date","Description",showLines?"Category / budget line":"Category","Vendor","Amount",""].map((h,i)=>e("th",{key:i,style:{...S.th,textAlign:h==="Amount"?"right":"left"}},h))
               )),
               e("tbody",null,...filtered.map(ex=>
                 e("tr",{key:ex.id,
@@ -6773,7 +6760,7 @@ function App() {
                     e("div",null,ex.description),
                     ...expMeta(ex)
                   ),
-                  e("td",{style:S.td},e("span",{style:S.badge(ex.category)},ex.category)),
+                  e("td",{style:S.td},e("span",{style:S.badge(ex.category)},ex.category),lineTag(ex,{marginTop:6})),
                   e("td",{style:{...S.td,color:"var(--t-mute)"}},ex.vendor||"—"),
                   e("td",{style:{...S.td,textAlign:"right",fontWeight:700,color:parseFloat(ex.amount)<0?"var(--t-green)":"var(--t-ink)",whiteSpace:"nowrap"}},fmt(ex.amount)),
                   e("td",{style:{...S.td,whiteSpace:"nowrap"}},
@@ -6805,7 +6792,8 @@ function App() {
                 e("div",{style:{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}},
                   e("span",{style:S.badge(ex.category)},ex.category),
                   e("span",{style:{fontSize:12,color:"var(--t-mute)"}},fmtDateShort(ex.date)),
-                  ex.vendor&&e("span",{style:{fontSize:12,color:"var(--t-mute)"}},ex.vendor)
+                  ex.vendor&&e("span",{style:{fontSize:12,color:"var(--t-mute)"}},ex.vendor),
+                  lineTag(ex)
                 ),
                 e("div",{style:{display:"flex",gap:4}},
                   parseFloat(ex.amount)>0&&e("button",{style:{background:"color-mix(in srgb, var(--t-green) 9%, transparent)",border:"none",color:"var(--t-green)",cursor:"pointer",padding:"5px 10px",borderRadius:6,fontSize:12},onClick:()=>openReturn(ex)},"↩ Return"),
@@ -7601,7 +7589,7 @@ function App() {
       ),
       saving&&e("span",{style:{fontSize:12,color:"var(--t-gold)",marginLeft:4}},"Saving…"),
       activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&view!=="budget"&&view!=="advisor"&&!isFm&&e("div",{style:{marginLeft:"auto"}},
-        e("button",{style:{...S.btn(),fontSize:13},onClick:()=>view==="tasks"?openAddTask():view==="quotes"?openAddQuote():view==="loan"?openDrawForm(null):openAddExpense()},view==="tasks"?"+ Task":view==="quotes"?"+ Quote":view==="loan"?"+ Draw":"+ Add")
+        e("button",{style:{...S.btn(),fontSize:13,whiteSpace:"nowrap"},onClick:()=>view==="tasks"?openAddTask():view==="quotes"?openAddQuote():view==="loan"?openDrawForm(null):openAddExpense()},view==="tasks"?"+ Task":view==="quotes"?"+ Quote":view==="loan"?"+ Draw":"+ Add")
       ),
       e(ThemeBtn,{push:!(activeProject&&view!=="home"&&view!=="design"&&view!=="changeorders"&&view!=="budget"&&view!=="advisor"&&!isFm)})
     ),
@@ -7611,6 +7599,7 @@ function App() {
       e("div",{style:{...S.content},className:"main-content"},
         loadWarn.length>0&&e("div",{style:{background:"color-mix(in srgb, var(--t-red) 13%, transparent)",border:"1px solid var(--t-red)",color:"var(--t-red3)",borderRadius:8,padding:"10px 14px",marginBottom:16,fontSize:13}},
           "⚠️ Couldn't load "+loadWarn.join(", ")+". To protect your data, changes there won't be saved until you reload the app."),
+        PageTabs(),
         view==="home"      ?HomeView():
         view==="management"?ManagementView():
         view==="vendors"   ?VendorsView():
@@ -7620,7 +7609,7 @@ function App() {
         view==="design"    ?DesignView():
         view==="dashboard" ?DashboardView():
         view==="expenses"  ?ExpensesView():
-        view==="budget"&&activeProject&&window.ProjectBudget?e(window.ProjectBudget.View,{key:activeId,api,S,showToast,project:activeProject,expenses,loadingExp,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[]}):
+        view==="budget"&&activeProject&&PB?e(PB.View,{key:activeId,bud,saveLine:saveBudLine,api,S,showToast,project:activeProject,expenses,loadingExp,rehabCats:REHAB_CATEGORIES,changeOrders:cho?cho.orders:[]}):
         view==="changeorders"?(cho?e(window.ChangeOrders.View,{key:activeId,co:cho,S,showToast,project:activeProject,expenses,loadingExp,categories:REHAB_CATEGORIES,addExpense:choToExpense}):null):
         view==="loan"      ?LoanView():
         view==="tasks"     ?TasksView():
