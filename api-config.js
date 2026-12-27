@@ -1,3 +1,3 @@
 // NextPhase Ventures app URL. Used by the app, the sell-your-house form and every investor page.
 // When Apps Script gives you a new URL, change ONLY the line below and upload this file.
-window.NPV_API_URL = "https://script.google.com/macros/s/AKfycbxXwKv4JsNWuJ2x1HhnEM6gBmIkoQjFylLCYyz3UoP9ZTnn4-1V1sohECgvKRSupPbd/exec";
+window.NPV_API_URL = "https://script.google.com/macros/s/AKfycbym935ZkwJgLr9VrcGEoON6LCoEU7FhSKU_qBRRsKxl2X3KPUHRp_544Ne-Rds3vAuf/exec";
